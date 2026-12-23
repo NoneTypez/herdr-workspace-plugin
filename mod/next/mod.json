@@ -1,0 +1,8 @@
+{
+  "place": "none",
+  "title": "Следующая задача",
+  "overlay": { "kind": "dialog", "width": 460, "height": 360 },
+  "palette": [
+    { "title": "Следующая задача: строка запуска…", "command": "mod.open", "args": { "name": "next" }, "words": "next handoff launch дальше задача" }
+  ]
+}

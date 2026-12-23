@@ -1,0 +1,8 @@
+{
+  "place": "none",
+  "title": "Утро",
+  "overlay": { "kind": "dialog", "width": 380, "height": 240 },
+  "palette": [
+    { "title": "Утро: собрать окно", "command": "mod.open", "args": { "name": "morning" }, "words": "morning work рельс rail" }
+  ]
+}

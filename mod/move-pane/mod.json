@@ -1,0 +1,8 @@
+{
+  "place": "none",
+  "title": "Перенести панель",
+  "overlay": { "kind": "dialog", "width": 380, "height": 300 },
+  "palette": [
+    { "title": "Перенести панель во вкладку…", "command": "mod.open", "args": { "name": "move-pane" }, "words": "move pane tab перенести" }
+  ]
+}

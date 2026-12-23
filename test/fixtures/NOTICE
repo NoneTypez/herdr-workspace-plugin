@@ -1,0 +1,4 @@
+sheet-side-spaces.js and sheet-tabs-main.js are copies of mods shipped with the Herdr desktop app
+(https://herdr.dev), kept unchanged as test fixtures for lib/spaces-patch.js and lib/tabs-patch.js.
+They are licensed under the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0),
+not under this repository's MIT license.

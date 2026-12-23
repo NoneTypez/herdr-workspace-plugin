@@ -1,0 +1,8 @@
+{
+  "place": "none",
+  "title": "Агент в новом worktree",
+  "overlay": { "kind": "dialog", "width": 480, "height": 330 },
+  "palette": [
+    { "title": "Агент в новом worktree…", "command": "mod.open", "args": { "name": "new-worktree" }, "words": "worktree task branch агент ветка" }
+  ]
+}

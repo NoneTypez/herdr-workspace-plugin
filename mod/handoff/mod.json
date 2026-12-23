@@ -1,0 +1,8 @@
+{
+  "place": "none",
+  "title": "Handoff",
+  "overlay": { "kind": "dialog", "width": 460, "height": 320 },
+  "palette": [
+    { "title": "Открыть handoff проекта", "command": "mod.open", "args": { "name": "handoff" }, "words": "handoff obsidian vault" }
+  ]
+}

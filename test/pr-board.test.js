@@ -1,0 +1,76 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { boardArgs, buildBoard, groupOf, prLine, summary } from "../lib/pr-board.js";
+
+const ok = [{ status: "COMPLETED", conclusion: "SUCCESS" }];
+const run = [{ status: "COMPLETED", conclusion: "SUCCESS" }, { status: "IN_PROGRESS", conclusion: null }];
+const bad = [{ status: "COMPLETED", conclusion: "FAILURE" }];
+const pr = (o) => ({ number: 1, title: "t", url: "u", isDraft: false, reviewDecision: "REVIEW_REQUIRED", mergeable: "MERGEABLE",
+  statusCheckRollup: ok, author: { login: "me" }, reviewRequests: [], updatedAt: "2026-12-14T10:00:00Z", ...o });
+
+test("groupOf: whose move each PR is", () => {
+  assert.equal(groupOf(pr({ author: { login: "ann" }, reviewRequests: [{ login: "me" }] }), "me"), "rev_me");
+  assert.equal(groupOf(pr({ author: { login: "ann" } }), "me"), "others");
+  assert.equal(groupOf(pr({ author: { login: "ann" }, isDraft: true, reviewRequests: [{ login: "me" }] }), "me"), "others");
+  assert.equal(groupOf(pr({ isDraft: true }), "me"), "draft");
+  assert.equal(groupOf(pr({ statusCheckRollup: bad }), "me"), "failing");
+  assert.equal(groupOf(pr({ mergeable: "CONFLICTING" }), "me"), "failing");
+  assert.equal(groupOf(pr({ reviewDecision: "CHANGES_REQUESTED" }), "me"), "changes");
+  assert.equal(groupOf(pr({ statusCheckRollup: run }), "me"), "checks");
+  assert.equal(groupOf(pr({ reviewDecision: "APPROVED" }), "me"), "ready");
+  // no review required in the repo (reviewDecision ""): requests and the latest reviews decide
+  const free = (o) => pr({ reviewDecision: "", ...o });
+  assert.equal(groupOf(free({ reviewRequests: [{ login: "bob" }] }), "me"), "in_review");
+  assert.equal(groupOf(free({}), "me"), "in_review");
+  assert.equal(groupOf(free({ reviews: [{ author: { login: "bob" }, state: "COMMENTED" }] }), "me"), "in_review");
+  assert.equal(groupOf(free({ reviews: [{ author: { login: "bob" }, state: "APPROVED" }] }), "me"), "ready");
+  assert.equal(groupOf(free({ reviews: [{ author: { login: "bob" }, state: "CHANGES_REQUESTED" }] }), "me"), "changes");
+  // changes asked, then the reviewer asked again: waiting for them
+  assert.equal(groupOf(free({ reviewRequests: [{ login: "bob" }], reviews: [{ author: { login: "bob" }, state: "CHANGES_REQUESTED" }] }), "me"), "in_review");
+  // GitHub keeps CHANGES_REQUESTED after a fix: asked again, or the reviewer only commented since → waiting
+  const fixed = (o) => pr({ reviewDecision: "CHANGES_REQUESTED", ...o });
+  assert.equal(groupOf(fixed({ reviewRequests: [{ login: "bob" }] }), "me"), "in_review");
+  assert.equal(groupOf(fixed({ reviews: [{ author: { login: "bob" }, state: "COMMENTED" }] }), "me"), "changes"); // GitHub's decision stands
+  assert.equal(groupOf(fixed({ reviews: [{ author: { login: "bob" }, state: "CHANGES_REQUESTED" }] }), "me"), "changes");
+  // required reviews: one approval GitHub does not count as enough is still waiting
+  assert.equal(groupOf(pr({ reviews: [{ author: { login: "bob" }, state: "APPROVED" }] }), "me"), "in_review");
+  // #1477: changes asked, then a comment-only review: changes still asked, as on GitHub
+  const r = (state) => ({ author: { login: "bob" }, state });
+  assert.equal(groupOf(fixed({ reviews: [r("CHANGES_REQUESTED"), r("COMMENTED")] }), "me"), "changes");
+  assert.equal(groupOf(free({ reviews: [r("CHANGES_REQUESTED"), r("COMMENTED")] }), "me"), "changes");
+  assert.equal(groupOf(free({ reviews: [r("CHANGES_REQUESTED"), r("APPROVED")] }), "me"), "ready");
+  assert.equal(groupOf(free({ reviews: [r("CHANGES_REQUESTED"), r("DISMISSED")] }), "me"), "in_review");
+  assert.equal(groupOf(pr({}), "me"), "in_review");
+});
+
+test("prLine: the right-hand words of a card", () => {
+  const now = Date.parse("2026-12-14T12:00:00Z");
+  assert.equal(prLine(pr({ author: { login: "ann" } }), "rev_me", now), "@ann · 2h");
+  assert.equal(prLine(pr({ statusCheckRollup: run }), "checks", now), "1 of 2 checks");
+  assert.equal(prLine(pr({ mergeable: "CONFLICTING" }), "failing", now), "conflict");
+  assert.equal(prLine(pr({ statusCheckRollup: bad }), "failing", now), "1 check failed");
+  assert.equal(prLine(pr({ reviewDecision: "APPROVED" }), "ready", now), "approved · checks ✓");
+  assert.equal(prLine(pr({ reviewDecision: "APPROVED", statusCheckRollup: [] }), "ready", now), "approved");
+  assert.equal(prLine(pr({}), "in_review", now), "no reviewer asked · 2h");
+  assert.equal(prLine(pr({ reviewRequests: [{ login: "bob" }] }), "in_review", now), "@bob · 2h");
+});
+
+test("buildBoard: groups in order, empty ones left out, belt counts", () => {
+  const prs = [
+    { repo: "T", pr: pr({ number: 5, author: { login: "ann" }, reviewRequests: [{ login: "me" }] }) },
+    { repo: "A", pr: pr({ number: 6, reviewDecision: "APPROVED" }) },
+    { repo: "A", pr: pr({ number: 7, statusCheckRollup: run }) },
+  ];
+  const b = buildBoard(prs, "me", Date.parse("2026-12-14T12:00:00Z"));
+  assert.deepEqual(b.groups.map((g) => [g.key, g.rows.map((r) => r.number)]), [["rev_me", [5]], ["ready", [6]], ["checks", [7]]]);
+  assert.deepEqual(b.belt, { you: 1, ready: 1, review: 0, checks: 1 });
+  assert.equal(b.groups[0].rows[0].repo, "T");
+  assert.equal(summary(b), "3 open · 1 needs you");
+  assert.equal(summary(buildBoard([], "me")), "no open PRs");
+});
+
+test("boardArgs: open PRs of one repo with who asked whom", () => {
+  const a = boardArgs("NoneTypez/aio");
+  assert.deepEqual(a.slice(0, 5), ["pr", "list", "-R", "NoneTypez/aio", "--state"]);
+  assert.ok(a.join(" ").includes("reviewRequests") && a.join(" ").includes("author"));
+});

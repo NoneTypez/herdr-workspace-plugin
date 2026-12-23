@@ -1,0 +1,4 @@
+config/workspace.local.json
+.DS_Store
+__pycache__/
+node_modules/

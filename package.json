@@ -1,0 +1,12 @@
+{
+  "name": "herdr-workspace-plugin",
+  "private": true,
+  "type": "module",
+  "description": "Herdr desktop mods: an overview of Claude Code agents, PRs, CI and Claude limits across several projects",
+  "license": "MIT",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "test": "node --test test/",
+    "sync": "node scripts/sync.mjs"
+  }
+}

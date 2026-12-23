@@ -1,0 +1,411 @@
+// The PRs tab of the rail (canvas sketch Q4): pick a repo (or All repos) in «repo ⌄» — the config's projects and the
+// repos ever open in spaces (lib/known-repos.js), as in the Git tab — and see its open PRs grouped by whose move it is (lib/pr-board.js),
+// its main's last runs and what merged today. Read only, `gh` every minute; a click opens the PR on GitHub.
+
+import { div } from "gpui-kit";
+import { v_flex, h_flex, Popup } from "gpui-base";
+import { checking, exec, focused, home, panes, readTextFile, setShared, writeTextFile } from "herdr";
+import { githubRepo } from "../lib/avatars.js";
+import { gateRows, ghArgs, mergedRows } from "../lib/gates.js";
+import { configRepos, indexOfRepo, openRoots } from "../lib/open-repos.js";
+import { menuRepos, parseStore, rememberOpen, removeRepo, updateStore } from "../lib/known-repos.js";
+import { refreshGithub, storeIo } from "../lib/known-repos-io.js";
+import { boardArgs, buildBoard, mergedTodayArgs, summary } from "../lib/pr-board.js";
+import { NEON } from "../lib/deck.js";
+import { neonEdge } from "../lib/neon-view.js";
+
+const EVERY_MS = 60000;
+const GITHUB_CHECK_MS = 5 * 60000; // is the 30-min GitHub refresh due? (lib/known-repos.js)
+const DECK = "mods/rail/deck/";
+const ALL = -1;
+const CARD_H = 42;
+const SPIN = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]; // as the rail's subagent spinner (main.js)
+const SPIN_MS = 90;
+const OFF_FILE = ".cache/herdr-workspace/prs-unchecked.json"; // folders unticked for All repos (a new repo comes ticked)
+const YOU = "#b48cff"; // review asked of you: violet, apart from red (changes asked), green (ready), blue (waiting)
+
+async function gh(args) {
+  for (const bin of ["gh", "/opt/homebrew/bin/gh", "/usr/local/bin/gh"]) {
+    try {
+      const r = await exec(bin, args, { timeout: 20000 });
+      return r.code === 0 ? r.stdout : null;
+    } catch {}
+  }
+  return null;
+}
+
+export class PrsTab {
+  constructor(view) {
+    this.view = view; // the Rail view: cfg, projectMark, still, gait, width
+    this.repos = [];
+    this.at = 0;
+    this.menu = false;
+    this.me = null;
+    this.data = new Map(); // repo path → { slug, prs, merged, main, error }
+    this.loadedAt = 0;
+    this.off = new Set(); // repo folders left out of All repos
+    this.offText = null; // the file as last read or written (writeTextFile's expected)
+  }
+
+  start(cfg, cx) {
+    cx.spawn(async (cx) => {
+      this.offText = await readTextFile(`${home()}/${OFF_FILE}`).catch(() => null);
+      try {
+        this.off = new Set(JSON.parse(this.offText ?? "[]"));
+      } catch {}
+      if (this.at === ALL) this.load(cx);
+      cx.notify();
+    });
+    this.cfgRepos = configRepos(cfg);
+    this.repos = this.cfgRepos;
+    this.discover(cx, true);
+    cx.timer.every(EVERY_MS, (cx) => this.load(cx));
+    this.github(cx);
+    cx.timer.every(GITHUB_CHECK_MS, (cx) => this.github(cx));
+  }
+
+  // the repos All repos shows: the ticked ones
+  ticked() {
+    return this.repos.filter((r) => !this.off.has(r.path));
+  }
+
+  // the box before a repo in the menu: in or out of All repos, kept in OFF_FILE
+  toggle(x, cx) {
+    if (this.off.has(x.path)) this.off.delete(x.path);
+    else this.off.add(x.path);
+    const text = JSON.stringify([...this.off]);
+    if (!checking()) {
+      const path = `${home()}/${OFF_FILE}`;
+      const write = () => writeTextFile(path, text, this.offText).then(() => { this.offText = text; });
+      write().catch(async () => { // changed on disk since read: take what is there as expected, write once more
+        this.offText = await readTextFile(path).catch(() => null);
+        await write();
+      }).catch(() => null);
+    }
+    if (this.at === ALL) this.load(cx);
+    cx.notify();
+  }
+
+  repo() {
+    return this.at === ALL ? null : this.repos[this.at] ?? null;
+  }
+
+  // The menu as in the Git tab: the config's repos, then every repo ever found open in a space (lib/known-repos.js,
+  // shown at once from the file, then the repos open now are added). At start the page shows the focused terminal's repo.
+  discover(cx, first = false) {
+    if (this.discovering) return;
+    this.discovering = true;
+    cx.spawn(async (cx) => {
+      try {
+        const io = storeIo();
+        if (!this.store) {
+          this.store = parseStore(await io.read().catch(() => null));
+          this.showRepos();
+          cx.notify();
+        }
+        const roots = await openRoots(panes(), exec);
+        this.roots = roots;
+        const now = Date.now();
+        this.store = await updateStore(io, (s) => rememberOpen(s, roots, now))
+          .catch(() => rememberOpen(this.store, roots, now)); // not written: this session still has them
+        if (this.showRepos() && !first) this.load(cx);
+        if (first) {
+          const cwd = panes().find((x) => x.terminal === focused()?.terminal)?.cwd ?? "";
+          const here = this.repos.findIndex((r) => cwd === r.path || cwd.startsWith(`${r.path}/`) || cwd.includes(`/${r.name}-wt`));
+          if (here >= 0) this.at = here;
+          this.load(cx);
+        }
+      } finally {
+        this.discovering = false;
+      }
+      cx.notify();
+    });
+  }
+
+  // Repos pushed to on GitHub lately that have a local copy join the menu, in the background: the menu never waits
+  // for gh. Every 30 min (the last refresh's time is in the file, shared with the other tab).
+  github(cx) {
+    if (this.githubbing) return;
+    this.githubbing = true;
+    cx.spawn(async (cx) => {
+      try {
+        const s = await refreshGithub(this.cfgRepos.map((r) => r.path)).catch(() => null);
+        if (s) {
+          this.store = s;
+          if (this.showRepos()) this.load(cx);
+        }
+      } finally {
+        this.githubbing = false;
+      }
+      cx.notify();
+    });
+  }
+
+  // Rebuild the menu from the store; the chosen repo (or All) stays chosen (by its folder: indexOfRepo). True when it
+  // is gone (removed, or out of the GitHub window): the page moved to the first repo and must load it.
+  showRepos() {
+    if (this.at === ALL) {
+      this.repos = menuRepos(this.cfgRepos, this.store);
+      return false;
+    }
+    const current = this.repo();
+    this.repos = menuRepos(this.cfgRepos, this.store);
+    const i = indexOfRepo(this.repos, current);
+    this.at = Math.max(0, i);
+    return Boolean(current) && i < 0;
+  }
+
+  // «×» in the menu: hide a remembered repo until it is opened in a space again. Showing it now → the first repo.
+  remove(x, cx) {
+    cx.spawn(async (cx) => {
+      const roots = this.roots ?? [];
+      this.store = await updateStore(storeIo(), (s) => removeRepo(s, x.path, roots))
+        .catch(() => removeRepo(this.store, x.path, roots));
+      if (this.showRepos()) this.load(cx);
+      cx.notify();
+    });
+  }
+
+  // The shown repo, or every repo for All: its slug (origin on GitHub), open PRs, today's merges, main's last runs.
+  load(cx) {
+    if (this.loading) return;
+    this.loading = true;
+    const want = this.at === ALL ? this.ticked() : [this.repo()].filter(Boolean);
+    cx.spawn(async (cx) => {
+      try {
+        if (!this.me) this.me = ((await gh(["api", "user", "-q", ".login"])) ?? "").trim() || null;
+        for (const r of want) {
+          const d = this.data.get(r.path) ?? {};
+          if (d.slug === undefined) {
+            const url = await exec("git", ["remote", "get-url", "origin"], { cwd: r.path, timeout: 5000 }).catch(() => null);
+            d.slug = url?.code === 0 ? githubRepo(url.stdout) : null;
+          }
+          if (d.slug) {
+            const open = await gh(boardArgs(d.slug));
+            d.error = open === null ? "no data: gh" : null;
+            try {
+              d.prs = open === null ? d.prs ?? [] : JSON.parse(open);
+            } catch {
+              d.prs = [];
+            }
+            d.merged = mergedRows((await gh(mergedTodayArgs(d.slug))) ?? "[]");
+            const gate = { ci: d.slug, branch: "main" };
+            d.main = gateRows(gate, (await gh(ghArgs(gate))) ?? "x")[0];
+          }
+          this.data.set(r.path, d);
+          cx.notify();
+        }
+        this.loadedAt = Date.now();
+        setShared("rail.prboard", { ts: this.loadedAt, note: summary(this.board()) });
+      } finally {
+        this.loading = false;
+      }
+      cx.notify();
+    });
+  }
+
+  board() {
+    const shown = this.at === ALL ? this.ticked() : [this.repo()].filter(Boolean);
+    const items = shown.flatMap((r) => (this.data.get(r.path)?.prs ?? []).map((pr) => ({ repo: r, pr })));
+    return buildBoard(items, this.me);
+  }
+
+  pick(i, cx) {
+    this.menu = false;
+    if (i !== this.at) {
+      this.at = i;
+      this.load(cx);
+    }
+    cx.notify();
+  }
+
+  // ---------------------------------------------------------------- drawing
+  mark(t, r, size = 16) {
+    if (!r) return div().size(size).flex_none().rounded(4).bg("#2a2c30").flex().items_center().justify_center()
+      .text_size(Math.round(size * 0.6)).text_color(t.muted).child("◇");
+    return this.view.projectMark(t, r.project.key, r.name, size);
+  }
+
+  // main of the shown repo (✓ / ✗ / ●), or how many repos have a red main
+  mainChip(t) {
+    let text;
+    let color;
+    if (this.at === ALL) {
+      const red = this.redMains().length;
+      text = red ? `✗ ${red}` : "✓";
+      color = red ? NEON.blocked : NEON.done;
+    } else {
+      const m = this.data.get(this.repo()?.path)?.main;
+      const tone = m?.tone ?? "dim";
+      text = { done: "✓", failed: `✗${m?.failedRuns > 1 ? ` ×${m.failedRuns}` : ""}`, working: "●" }[tone] ?? (m ? "no CI" : "…");
+      color = { done: NEON.done, failed: NEON.blocked, working: NEON.working }[tone] ?? t.dim;
+    }
+    const m = this.data.get(this.repo()?.path)?.main;
+    return h_flex().id("pr-main").flex_none().h(28).px(8).gap(6).rounded(7).items_center().bg(t.surface).text_size(11.5)
+      .text_color(t.muted).cursor_pointer()
+      .when(this.at === ALL && this.redMains().length > 0, (el) => el.tooltip(`main CI failed: ${this.redMains().map((r) => r.name).join(", ")}`))
+      .when(Boolean(m?.url) && this.at !== ALL, (el) => el.tooltip(`main: ${m.word} · ${m.title ?? ""}\nclick: open the run`)
+        .on_click(() => exec("open", [m.url], { timeout: 5000 }).catch(() => null)))
+      .child("main").child(div().text_color(color).child(text));
+  }
+
+  // repos whose main's last CI run failed (not PRs)
+  redMains() {
+    return this.ticked().filter((r) => this.data.get(r.path)?.main?.tone === "failed");
+  }
+
+  allLabel() {
+    const n = this.ticked().length;
+    return n === this.repos.length ? "All repos" : `${n} of ${this.repos.length} repos`;
+  }
+
+  picker(t) {
+    const r = this.repo();
+    const trigger = h_flex().id("pr-pick").flex_1().min_w(0).h(28).px(8).gap(8).rounded(7).items_center().cursor_pointer()
+      .when(this.menu, (el) => el.bg(t.hover)).hover((s) => s.bg(t.hover))
+      .on_click((_e, cx) => {
+        if (!this.menu && Date.now() - (this.menuClosedAt ?? 0) < 400) return; // the press that closed it
+        this.menu = !this.menu;
+        if (this.menu) this.discover(cx);
+        cx.notify();
+      })
+      .child(this.mark(t, r))
+      .child(div().min_w(0).truncate().font_semibold().text_color(t.foreground).child(r ? r.name : this.allLabel()))
+      .child(div().flex_none().text_color(t.muted).child("⌄"));
+    const count = (rs) => {
+      const items = rs.flatMap((x) => (this.data.get(x.path)?.prs ?? []).map((pr) => ({ repo: x, pr })));
+      return items.length ? buildBoard(items, this.me) : null;
+    };
+    const item = (i, label, rr, b) => h_flex().id(`pr-repo-${i}`).h(26).px(8).gap(8).rounded(6).items_center().cursor_pointer()
+      .when(i === this.at, (el) => el.bg(t.selected)).hover((s) => s.bg(t.hover))
+      .on_click((_e, cx) => this.pick(i, cx))
+      .child(div().w(12).flex_none().text_color(NEON.done).child(i === this.at ? "✓" : ""))
+      .when(Boolean(rr), (el) => el.child(div().id(`pr-repo-box-${i}`).flex_none().w(14).h(14).rounded(3).border_1()
+        .border_color(this.off.has(rr.path) ? t.border : NEON.done).text_size(10).text_color(NEON.done)
+        .flex().items_center().justify_center().hover((s) => s.bg(t.hover))
+        .tooltip(this.off.has(rr.path) ? "Show in All repos" : "Hide from All repos")
+        .on_click((_e, cx) => {
+          cx.stop_propagation(); // not a pick of the row
+          this.toggle(rr, cx);
+        })
+        .child(this.off.has(rr.path) ? "" : "✓")))
+      .child(this.mark(t, rr, 14))
+      .child(div().flex_1().min_w(0).truncate().text_color(i === this.at ? t.foreground : t.muted).child(label))
+      .when(Boolean(b?.belt.you), (el) => el.child(div().flex_none().text_size(11).text_color(YOU).child(`◆${b.belt.you}`)))
+      .child(div().flex_none().text_size(11).text_color(t.dim).child(b?.open ? String(b.open) : ""))
+      .when(Boolean(rr?.open), (el) => el.child(div().id(`pr-repo-x-${i}`).flex_none().px(4).rounded(3).text_color(t.dim)
+        .hover((s) => s.text_color(t.foreground).bg(t.hover))
+        .tooltip("Remove from this menu\nit comes back when you open it in a space")
+        .on_click((_e, cx) => {
+          cx.stop_propagation(); // not a pick of the row
+          this.remove(rr, cx);
+        })
+        .child("×")));
+    const rows = [item(ALL, this.allLabel(), null, count(this.ticked())), div().h(1).my(3).mx(6).bg(t.border)];
+    let last = null;
+    this.repos.forEach((x, i) => {
+      const group = x.open ? "open" : x.project.key;
+      if (group !== last && (x.open || x.project.name !== x.name)) {
+        rows.push(div().px(8).pt(4).pb(1).text_size(11).text_color(t.dim).child(x.open ? "Recent repos" : x.project.name));
+      }
+      last = group;
+      rows.push(item(i, x.name, x, count([x])));
+    });
+    const menu = v_flex().id("pr-menu").w(230).max_h(360).overflow_y_scrollbar().p(4)
+      .bg(t.popover ?? t.background).border_1().border_color(t.border).rounded(8).shadow_md().text_size(12.5)
+      .on_mouse_down_out((_e, cx) => {
+        this.menu = false;
+        this.menuClosedAt = Date.now();
+        cx.notify();
+      })
+      .children(rows);
+    return Popup.new("pr-popup", trigger).anchor("top_left").when(this.menu, (el) => el.content(menu));
+  }
+
+  // ↻ beside the repo picker: poll gh now; a spinner while any poll runs
+  refresh(t) {
+    return div().id("pr-refresh").flex_none().w(28).h(28).rounded(7).flex().items_center().justify_center().text_size(13)
+      .when(this.loading, (el) => el.text_color(NEON.working).child(div().id("pr-refresh-spin").frames(SPIN, SPIN_MS).child(SPIN[0])))
+      .when(!this.loading, (el) => el.text_color(t.muted).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .tooltip("Refresh now")
+        .on_click((_e, cx) => {
+          this.load(cx);
+          cx.notify();
+        })
+        .child("↻"));
+  }
+
+  belt(t, b) {
+    const seg = (label, n, color) => v_flex().flex_1().gap(4)
+      .child(div().h(4).rounded(2).bg(n ? color : "#ffffff14"))
+      .child(h_flex().gap(4).text_size(11).child(div().text_color(n ? t.muted : t.dim).child(label))
+        .child(div().text_color(n ? t.foreground : t.dim).child(String(n))));
+    return h_flex().flex_none().gap(4).px(2)
+      .child(seg("You", b.belt.you, YOU)).child(seg("Ready", b.belt.ready, NEON.done))
+      .child(seg("In review", b.belt.review, t.accent ?? "#96b2d7")).child(seg("Checks", b.belt.checks, NEON.working));
+  }
+
+  toneColor(t, tone) {
+    return { you: YOU, blocked: NEON.blocked, done: NEON.done, working: NEON.working, failed: NEON.blocked, review: t.accent ?? "#96b2d7" }[tone] ?? t.dim;
+  }
+
+  card(t, g, r, w) {
+    const id = `pr-${r.repo.name}-${r.number}`;
+    const color = this.toneColor(t, g.tone);
+    const content = v_flex().w(w - 2).h(CARD_H - 2).px(9).justify_center().gap(2)
+      .child(h_flex().h(17).gap(6).items_center().text_size(12).min_w(0)
+        .when(this.at === ALL, (el) => el.child(this.mark(t, r.repo, 14)).child(div().flex_none().text_color(t.muted).child(r.repo.name)))
+        .child(div().flex_none().font_semibold().text_color(t.foreground).child(`#${r.number}`))
+        .child(div().flex_1().min_w(0).truncate().text_right().text_size(11.5).text_color(g.tone === "dim" ? t.muted : color).child(r.line)))
+      .child(div().h(17).line_height("17px").min_w(0).truncate().text_size(12).text_color(t.foreground).child(r.title));
+    const status = { blocked: "blocked", done: "done", working: "working" }[g.tone] ?? null;
+    const edge = status ? neonEdge(status, id, w, CARD_H, 8, this.view.still, { deck: DECK, content, gait: this.view.gait(id) }) : null;
+    return div().id(id).relative().w(w).h(CARD_H).flex_none().rounded(8)
+      .bg(g.tone === "blocked" ? "#1a1517" : t.surface)
+      .when(g.tone === "failed", (el) => el.border_1().border_color(`${NEON.blocked}88`))
+      .when(g.tone === "you", (el) => el.border_1().border_color(`${YOU}aa`))
+      .cursor_pointer().hover((s) => s.bg(t.raised ?? "#2c2e31"))
+      .tooltip(`${r.repo.name} #${r.number}: ${r.title}\nclick: open on GitHub`)
+      .on_click(() => r.url && exec("open", [r.url], { timeout: 5000 }).catch(() => null))
+      .child(edge ?? div().absolute().left(1).top(1).child(content));
+  }
+
+  render(t, cx) {
+    const W = this.view.width();
+    const w = W - 16;
+    const b = this.board();
+    const shown = this.at === ALL ? this.ticked() : [this.repo()].filter(Boolean);
+    const merged = shown.flatMap((r) => (this.data.get(r.path)?.merged ?? []).map((m) => (this.at === ALL ? `${r.name} ${m.label}` : m.label)));
+    const noSlug = shown.length === 1 && this.data.get(shown[0].path)?.slug === null;
+    const errors = shown.map((r) => this.data.get(r.path)?.error).filter(Boolean);
+    const list = [];
+    for (const g of b.groups) {
+      list.push(h_flex().flex_none().h(16).px(4).justify_between().text_size(11.5).text_color(g.tone === "dim" ? t.dim : this.toneColor(t, g.tone))
+        .child(g.title).child(String(g.rows.length)));
+      for (const r of g.rows) list.push(this.card(t, g, r, w));
+    }
+    if (!b.groups.length) {
+      const why = !this.loadedAt ? "loading…" : noSlug ? "not on GitHub" : errors.length ? errors[0] : "No open PRs";
+      list.push(div().flex_none().py(18).text_center().text_size(12).text_color(t.dim).child(why));
+    }
+    const red = this.at === ALL ? this.redMains().map((r) => r.name) : [];
+    if (red.length) {
+      list.push(h_flex().flex_none().h(20).px(6).gap(8).items_center().text_size(12).text_color(t.dim)
+        .child(div().flex_none().text_color(NEON.blocked).child("✗"))
+        .child(div().min_w(0).truncate().child(`main CI failed: ${red.join(", ")}`)));
+    }
+    if (merged.length) {
+      list.push(h_flex().flex_none().h(20).px(6).gap(8).items_center().text_size(12).text_color(t.dim)
+        .child(div().flex_none().text_color(NEON.done).child("✓"))
+        .child(div().min_w(0).truncate().child(`Merged today: ${merged.join(", ")}`)));
+    }
+    const secs = this.loadedAt ? Math.max(0, Math.round((Date.now() - this.loadedAt) / 1000)) : null;
+    list.push(div().flex_none().px(6).pt(6).text_size(11).text_color(t.dim)
+      .when(errors.length > 0, (el) => el.text_color(NEON.blocked))
+      .child(secs === null ? "gh: first poll…" : `gh every 60 s · updated ${secs} s ago${errors.length ? " · gh failed: list may be stale" : ""}`));
+    return v_flex().size_full().min_h(0).px(8).pt(4).gap(8).text_size(12.5)
+      .child(h_flex().flex_none().gap(6).items_center().child(this.picker(t)).child(this.refresh(t)).child(this.mainChip(t)))
+      .child(this.belt(t, b))
+      .child(v_flex().id("pr-list").flex_1().min_h(0).gap(6).pb(8).overflow_y_scrollbar().children(list));
+  }
+}

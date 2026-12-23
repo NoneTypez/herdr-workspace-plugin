@@ -1,0 +1,54 @@
+{
+  "defaultArgv": [
+    "claude"
+  ],
+  "projects": {
+    "acme": {
+      "handoff": "acme",
+      "repos": ["acme-web", "acme-engine", "acme-docs"],
+      "worktree": { "rule": "herdr" },
+      "folders": ["~/.herdr/worktrees/acme-web", "~/.herdr/worktrees/acme-engine", "~/.herdr/worktrees/acme-docs", "~/.herdr/worktrees/acme"],
+      "gates": [{ "pr": "acme-dev/acme-web", "author": "@me", "approved": "ждёт «зливай»" }],
+      "name": "Acme",
+      "folder": "~/TypeScript/acme",
+      "vault": "~/Acme-Vault"
+    },
+    "obsyd": {
+      "handoff": "obsyd",
+      "worktree": { "rule": "herdr" },
+      "folders": ["~/.herdr/worktrees/obsyd"],
+      "gates": [{ "ci": "NoneTypez/obsyd", "branch": "main" }, { "pr": "NoneTypez/obsyd" }],
+      "name": "OBSYD",
+      "folder": "~/TypeScript/obsyd",
+      "vault": "~/OBSYD-Vault"
+    },
+    "aio": {
+      "handoff": "aio",
+      "worktree": { "rule": "aio", "root": "~/TypeScript/aio-wt", "base": "origin/main" },
+      "gates": [{ "pr": "NoneTypez/aio" }],
+      "name": "AIO",
+      "folder": "~/TypeScript/aio",
+      "folders": ["~/TypeScript/aio-wt"],
+      "vault": "~/TypeScript/AIO-vault"
+    }
+  },
+  "morning": {
+    "layout": "work",
+    "space": "Работа",
+    "tabs": [
+      {
+        "name": "Acme | AIO",
+        "panes": [
+          "acme",
+          "aio"
+        ]
+      },
+      {
+        "name": "OBSYD",
+        "panes": [
+          "obsyd"
+        ]
+      }
+    ]
+  }
+}
