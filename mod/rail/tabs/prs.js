@@ -2,7 +2,7 @@
 // repos ever open in spaces (lib/known-repos.js), as in the Git tab — and see its open PRs grouped by whose move it is (lib/pr-board.js),
 // its main's last runs and what merged today. Read only, `gh` every minute; a click opens the PR on GitHub.
 
-import { div } from "gpui-kit";
+import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, Popup } from "gpui-base";
 import { checking, exec, focused, home, panes, readTextFile, setShared, writeTextFile } from "herdr";
 import { githubRepo } from "../lib/avatars.js";
@@ -21,6 +21,7 @@ const ALL = -1;
 const CARD_H = 42;
 const SPIN = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]; // as the rail's subagent spinner (main.js)
 const SPIN_MS = 90;
+const OCTICONS = "mods/rail/octicons/"; // GitHub's Octicons (MIT, octicons/LICENSE), tinted by text_color
 const OFF_FILE = ".cache/herdr-workspace/prs-unchecked.json"; // folders unticked for All repos (a new repo comes ticked)
 const YOU = "#b48cff"; // review asked of you: violet, apart from red (changes asked), green (ready), blue (waiting)
 
@@ -354,7 +355,8 @@ export class PrsTab {
     const color = this.toneColor(t, g.tone);
     const content = v_flex().w(w - 2).h(CARD_H - 2).px(9).justify_center().gap(2)
       .child(h_flex().h(17).gap(6).items_center().text_size(12).min_w(0)
-        .when(this.at === ALL, (el) => el.child(this.mark(t, r.repo, 14)).child(div().flex_none().text_color(t.muted).child(r.repo.name)))
+        .child(svg(`${OCTICONS}${r.icon}.svg`).id(`${id}-icon`).size(14).flex_none().text_color(g.tone === "dim" ? t.muted : color))
+        .when(this.at === ALL, (el) => el.child(div().flex_none().text_color(t.muted).child(r.repo.name)))
         .child(div().flex_none().font_semibold().text_color(t.foreground).child(`#${r.number}`))
         .child(div().flex_1().min_w(0).truncate().text_right().text_size(11.5).text_color(g.tone === "dim" ? t.muted : color).child(r.line)))
       .child(div().h(17).line_height("17px").min_w(0).truncate().text_size(12).text_color(t.foreground).child(r.title));
@@ -365,7 +367,7 @@ export class PrsTab {
       .when(g.tone === "failed", (el) => el.border_1().border_color(`${NEON.blocked}88`))
       .when(g.tone === "you", (el) => el.border_1().border_color(`${YOU}aa`))
       .cursor_pointer().hover((s) => s.bg(t.raised ?? "#2c2e31"))
-      .tooltip(`${r.repo.name} #${r.number}: ${r.title}\nclick: open on GitHub`)
+      .tooltip(`${g.title}\n${r.repo.name} #${r.number}: ${r.title}\nclick: open on GitHub`)
       .on_click(() => r.url && exec("open", [r.url], { timeout: 5000 }).catch(() => null))
       .child(edge ?? div().absolute().left(1).top(1).child(content));
   }

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { boardArgs, buildBoard, groupOf, prLine, summary } from "../lib/pr-board.js";
+import { boardArgs, buildBoard, groupOf, iconOf, prLine, summary } from "../lib/pr-board.js";
 
 const ok = [{ status: "COMPLETED", conclusion: "SUCCESS" }];
 const run = [{ status: "COMPLETED", conclusion: "SUCCESS" }, { status: "IN_PROGRESS", conclusion: null }];
@@ -73,4 +73,13 @@ test("boardArgs: open PRs of one repo with who asked whom", () => {
   const a = boardArgs("NoneTypez/aio");
   assert.deepEqual(a.slice(0, 5), ["pr", "list", "-R", "NoneTypez/aio", "--state"]);
   assert.ok(a.join(" ").includes("reviewRequests") && a.join(" ").includes("author"));
+});
+
+test("iconOf: the Octicon of each group; a conflict shows alert, failed checks x-circle", () => {
+  assert.equal(iconOf(pr({}), "changes"), "file-diff");
+  assert.equal(iconOf(pr({}), "rev_me"), "eye");
+  assert.equal(iconOf(pr({}), "ready"), "git-merge");
+  assert.equal(iconOf(pr({ mergeable: "CONFLICTING" }), "failing"), "alert");
+  assert.equal(iconOf(pr({ statusCheckRollup: bad }), "failing"), "x-circle");
+  for (const g of ["in_review", "checks", "draft", "others"]) assert.ok(iconOf(pr({}), g));
 });
