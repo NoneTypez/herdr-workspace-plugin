@@ -138,3 +138,13 @@ test("GROUPS: green, then red, then review asked of you, before the Stacks block
   assert.deepEqual(GROUPS.filter((g) => g.top).map((g) => g.key), ["ready", "changes", "failing", "rev_me"]);
   assert.ok(GROUPS.slice(0, 4).every((g) => g.top) && GROUPS.slice(4).every((g) => !g.top));
 });
+
+test("groupOf: ready without an approval when no review is required or asked and GitHub merges it cleanly", () => {
+  const clean = { mergeStateStatus: "CLEAN", reviewDecision: "" }; // gh gives "" when nothing is required
+  assert.equal(groupOf(pr(clean), "me"), "ready");
+  assert.equal(prLine(pr(clean), "ready"), "no review asked · checks ✓");
+  assert.equal(groupOf(pr({ ...clean, reviewRequests: [{ login: "bob" }] }), "me"), "in_review");
+  assert.equal(groupOf(pr({ ...clean, reviewDecision: "REVIEW_REQUIRED" }), "me"), "in_review");
+  assert.equal(groupOf(pr({ ...clean, mergeStateStatus: "BLOCKED" }), "me"), "in_review");
+  assert.equal(groupOf(pr({ ...clean, mergeStateStatus: "UNKNOWN" }), "me"), "in_review");
+});
