@@ -146,6 +146,7 @@ test("groupOf: ready without an approval when no review is required or asked and
   assert.equal(groupOf(pr({ ...clean, reviewRequests: [{ login: "bob" }] }), "me"), "in_review");
   assert.equal(groupOf(pr({ ...clean, reviews: [{ author: { login: "bob" }, state: "COMMENTED" }] }), "me"), "in_review");
   assert.equal(groupOf(pr({ ...clean, reviews: [{ author: { login: "me" }, state: "COMMENTED" }] }), "me"), "ready");
+  assert.equal(groupOf(pr({ ...clean, reviews: [{ author: { login: "bob" }, state: "DISMISSED" }] }), "me"), "ready");
   assert.equal(groupOf(pr({ ...clean, reviewDecision: "REVIEW_REQUIRED" }), "me"), "in_review");
   assert.equal(groupOf(pr({ ...clean, mergeStateStatus: "BLOCKED" }), "me"), "in_review");
   assert.equal(groupOf(pr({ ...clean, mergeStateStatus: "UNKNOWN" }), "me"), "in_review");
