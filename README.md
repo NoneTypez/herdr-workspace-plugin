@@ -39,7 +39,7 @@ always one glance away.
   Claude Code's status line through `bridge/limits-tap.mjs`.
 - **MCP** (`mod/mcp-side`): every MCP server Claude Code knows, green / orange / red by connection state.
 - **Pulse** (`mod/pulse-side`): CPU, memory and GPU rings, a network "cardiogram", and an hour of agent
-  activity.
+  activity. A click on a ring opens the top 5 processes for it, live.
 
 **Commands**
 
