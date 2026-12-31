@@ -1,10 +1,11 @@
 // «Pulse»: a block between MCP and the Claude limits. Three rings (CPU orange, memory violet, GPU pink),
 // the network «cardiogram» (TCP connect to 1.1.1.1 every 2 s, teal; orange when slow, a flat red line when offline) and
 // the agent activity tiles of the last hour (green, brighter = more agents at work; yellow = someone waited).
+// A click on a ring opens a popup right of the rings: the top 5 processes on that resource, live while open.
 // Helpers and colors: lib/pulse.js. Ring arcs are svg files made at sync (arcs/aNNN.svg, every 5 %).
 
 import { Background, PathBuilder, View, div, svg } from "gpui-kit";
-import { h_flex, v_flex } from "gpui-base";
+import { Popup, h_flex, v_flex } from "gpui-base";
 
 import { agents, checking, exec, layout, theme, window } from "herdr";
 import { findNode } from "./lib/layout.js";
@@ -12,6 +13,7 @@ import {
   CPU_EVERY_MS, PING_EVERY_MS, PING_HOST, PULSE_COLORS as C, RING_STEP, SYS_EVERY_MS, TILE_MS,
   CONNECT_ARGS, activityCells, addActivity, arcFile, netTone, parseConnect, parseTopCpu, parseGpu, parseMemUsed, pingLevel, pingText,
   pushSample, ringPulse, snap, tileAlpha,
+  gpuShares, mbText, parseGpuClients, parsePsNames, parseTopProcs, topArgs,
 } from "./lib/pulse.js";
 import { MOTION, NET, TONE, CORAL, deckArc, ribbonSegments, ringTone, NEON } from "./lib/deck.js";
 
@@ -24,6 +26,11 @@ const LINE_H = 24;
 const DECK = "mods/pulse-side/";
 const TONES = ["ok", "warn", "hot"];
 const RING = 56;
+const POP_W = 250; // the process popup
+const POP_EVERY_MS = 1500;
+const POP_MOTION = { in: 260, out: 180, slide: 10, bar: 700 }; // ms, px: the popup fades in sliding out of the sidebar
+const BAR_W = POP_W - 24;
+const ROW_X = 20; // sidebar edge → the ring row (the Popup trigger, its own px 8 inside): deck px 8 + card px 12
 
 const hhmm = (ms) => {
   const d = new Date(ms);
@@ -35,6 +42,10 @@ export default class PulseSide extends View {
     this.ping = [];
     this.target = { cpu: null, mem: null, gpu: null };
     this.shown = { cpu: 0, mem: 0, gpu: 0 };
+    this.open = null; // the ring whose process popup is open: "cpu" | "mem" | "gpu"
+    this.pop = null; // what the popup draws: { key, in } — it outlives `open` by the fade-out
+    this.procs = { cpu: [], mem: [], gpu: [] };
+    this.names = new Map(); // pid → full program name (top and ioreg cut names to 16 characters)
     try {
       this.tiles = JSON.parse(localStorage.getItem(TILES_KEY) ?? "[]");
     } catch {
@@ -94,8 +105,10 @@ export default class PulseSide extends View {
     this.topping = true;
     cx.spawn(async (cx) => {
       try {
-        const v = parseTopCpu((await exec("top", ["-l", "2", "-n", "0", "-s", "1"], { timeout: 6000 })).stdout);
+        const out = (await exec("top", topArgs("cpu"), { timeout: 6000 })).stdout; // the CPU popup's rows too
+        const v = parseTopCpu(out);
         if (v !== null) this.target.cpu = v;
+        this.procs.cpu = parseTopProcs(out);
       } catch {}
       this.topping = false;
       this.grow(cx);
@@ -124,6 +137,135 @@ export default class PulseSide extends View {
       }
       this.growing = false;
     });
+  }
+
+  // ---------------------------------------------------------------- process popup
+  toggle(key, cx) {
+    // The press that closed the popup (on_mouse_down_out) must not reopen it on this same ring.
+    if (!this.open && this.closed?.key === key && Date.now() - this.closed.at < 400) return;
+    if (this.open === key) return this.close(cx);
+    this.open = key;
+    this.procs.mem = this.procs.gpu = null; // null: not measured yet; rows of an earlier open are not live
+    this.pop = { key, in: false };
+    this.watch(cx);
+    cx.notify();
+    // .transition() animates changes only: draw it out first, then switch it in on the next frame.
+    cx.spawn(async (cx) => {
+      await cx.sleep(16);
+      if (this.pop?.key !== key) return;
+      this.pop.in = true;
+      cx.notify();
+    });
+  }
+
+  close(cx) {
+    this.closed = { key: this.open, at: Date.now() };
+    this.open = null;
+    this.names.clear();
+    if (this.pop) this.pop.in = false;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      await cx.sleep(POP_MOTION.out);
+      if (this.open) return; // another ring opened meanwhile
+      this.pop = null;
+      cx.notify();
+    });
+  }
+
+  motion(el, prop, duration, easing = "ease-out") {
+    return this.still ? el : el.transition(prop, { duration, easing });
+  }
+
+  // While a popup is open: memory and GPU poll every 1.5 s here; CPU rows come from pollCpu's top.
+  watch(cx) {
+    if (this.watching) return;
+    this.watching = true;
+    cx.spawn(async (cx) => {
+      const out = async (bin, args) => {
+        try {
+          return (await exec(bin, args, { timeout: 5000 })).stdout;
+        } catch {
+          return "";
+        }
+      };
+      this.memTotal ??= Number(await out("sysctl", ["-n", "hw.memsize"])) / 1048576 || null;
+      let gpu = null;
+      while (this.open) {
+        if (window()?.visible === false || this.width() < NARROW_PX) { // hidden, or narrow (no popup there): stop
+          this.close(cx);
+          break;
+        }
+        const key = this.open;
+        if (key !== "gpu") gpu = null; // a GPU sample from before another ring would average over that time
+        let wait = POP_EVERY_MS;
+        if (key === "mem") this.procs.mem = parseTopProcs(await out("top", topArgs("mem", 1)));
+        if (key === "gpu") {
+          const now = { at: Date.now(), by: parseGpuClients(await out("ioreg", ["-r", "-c", "AGXDeviceUserClient", "-l", "-w0"])) };
+          if (gpu) this.procs.gpu = gpuShares(gpu.by, now.by, now.at - gpu.at);
+          else wait = 500; // GPU load is a difference of two samples: take the second one soon
+          gpu = now;
+        }
+        const pids = (this.procs[key] ?? []).map((p) => p.pid).filter((pid) => !this.names.has(pid));
+        if (pids.length) {
+          for (const [pid, name] of parsePsNames(await out("ps", ["-o", "pid=,comm=", "-p", pids.join(",")]))) this.names.set(pid, name);
+        }
+        cx.notify();
+        await cx.sleep(wait);
+      }
+      this.watching = false;
+    });
+  }
+
+  procRows(key) {
+    const name = (p) => this.names.get(p.pid) ?? p.name;
+    if (key === "cpu") return this.procs.cpu.map((p) => ({ id: p.pid, name: name(p), value: `${Math.round(p.cpu)} %`, frac: p.cpu / 100 }));
+    if (key === "mem") {
+      return (this.procs.mem ?? []).filter((p) => p.mb !== null).map((p) => ({
+        id: p.pid, name: name(p), value: mbText(p.mb),
+        note: this.memTotal ? `${Math.max(1, Math.round((p.mb / this.memTotal) * 100))} %` : "",
+        frac: this.memTotal ? p.mb / this.memTotal : 0,
+      }));
+    }
+    return (this.procs.gpu ?? []).map((p) => ({ id: p.pid, name: name(p), value: `${Math.round(p.pct)} %`, frac: p.pct / 100 }));
+  }
+
+  popup(t, { key, in: shown }) {
+    const color = TONE[ringTone(this.shown[key])];
+    const v = this.target[key];
+    const head = { cpu: "CPU", mem: "Memory", gpu: "GPU" }[key];
+    const hint = {
+      cpu: "% of one core, as Activity Monitor",
+      mem: this.memTotal ? `of ${mbText(this.memTotal)}` : "",
+      gpu: "share of GPU time",
+    }[key];
+    const rows = this.procRows(key);
+    const bar = (id, h, top, r, w) => this.motion(div().id(id).absolute().left(0).top(top).h(h).rounded(h === 3 ? 2 : 3)
+      .w(Math.max(3, BAR_W * Math.min(1, r.frac)) + w), "width", POP_MOTION.bar, "ease-in-out");
+    const row = (r) => v_flex().id(`proc-${key}-${r.id}`).gap(4)
+      .child(h_flex().h(16).gap(8).items_center().text_size(12)
+        .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(r.name))
+        .when(Boolean(r.note), (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child(r.note)))
+        .child(div().flex_none().text_color(t.muted).child(r.value)))
+      .child(div().relative().w(BAR_W).h(3).rounded(2).bg("#ffffff0c")
+        .child(bar(`glow-${key}-${r.id}`, 5, -1, r, 2).bg(color).opacity(0.22))
+        .child(bar(`bar-${key}-${r.id}`, 3, 0, r, 0).bg(color)));
+    const empty = this.procs[key] === null ? "measuring…" : "nothing busy";
+    // The popup pins its top-left under the row's left end: shift it past the sidebar, level with the rings.
+    const panel = v_flex().id("procs-panel").relative().w(POP_W).p(12).gap(10).left(shown ? 0 : -POP_MOTION.slide)
+      .bg(t.popover ?? t.surface).border_1().border_color(`${color}2e`).rounded(12).shadow_lg()
+      .child(h_flex().h(16).gap(6).items_center()
+        .child(div().relative().size(6)
+          .child(this.breathe(div().id("procs-halo").absolute().left(-3).top(-3).size(12).rounded_full().bg(`${color}55`), 0.2, 0.8, MOTION.glow))
+          .child(div().absolute().left(0).top(0).size(6).rounded_full().bg(color)))
+        .child(div().text_size(12).font_semibold().text_color(t.foreground).child(head))
+        .child(div().flex_1())
+        .child(div().text_size(12).text_color(color).child(v === null ? "—" : `${v} %`)))
+      .when(Boolean(hint), (el) => el.child(div().mt(-6).text_size(10.5).text_color(t.dim).child(hint)))
+      .when(!rows.length, (el) => el.child(div().h(16).text_size(12).text_color(t.dim).child(empty)))
+      .children(rows.map(row));
+    return this.motion(v_flex().id("procs").ml(this.width() - ROW_X + 10).mt(-RING).opacity(shown ? 1 : 0)
+      .on_mouse_down_out((_e, cx) => this.open && this.close(cx))
+      .child(this.motion(panel, "left", POP_MOTION.in)), "opacity", shown ? POP_MOTION.in : POP_MOTION.out);
   }
 
   sampleAgents(cx) {
@@ -255,14 +397,19 @@ export default class PulseSide extends View {
     const v = this.target[key];
     const pct = this.shown[key];
     const tips = { cpu: `CPU ${v ?? "—"} %`, mem: `Memory used ${v ?? "—"} %`, gpu: `GPU busy ${v ?? "—"} %` };
+    const color = TONE[ringTone(pct)];
     const pool = this.breathe(div().id(`pool-${key}`).absolute().left(-14).top(-14).size(RING + 28), 0.45, 1, MOTION.glow)
       .children(this.toned(`pool-${key}`, key, (c) => svg(`${DECK}deck/pool.svg`).size(RING + 28).text_color(c).opacity(0.2)));
     const glow = this.breathe(div().id(`glow-${key}`).absolute().left(-2).top(-2).size(RING + 4), 0.25, 0.7, MOTION.glow)
       .children(this.toned(`glowc-${key}`, key, (c) => svg(`${DECK}${deckArc(pct, "glow")}`).size(RING + 4).text_color(`${c}66`)));
     const arc = div().id(`arc-${key}`).absolute().top(0).left(0).size(RING)
       .children(this.toned(`arcc-${key}`, key, (c) => svg(`${DECK}${deckArc(pct)}`).size(RING).text_color(c)));
-    return div().id(`ring-${key}`).relative().size(RING).flex_none().tooltip(tips[key])
+    return div().id(`ring-${key}`).relative().size(RING).flex_none().cursor_pointer()
+      .tooltip(`${tips[key]}\nclick: top processes`)
+      .on_click((_e, cx) => this.toggle(key, cx))
       .child(pool)
+      .when(this.open === key, (el) => el.child(div().absolute().left(-4).top(-4).size(RING + 8).rounded_full()
+        .border_1().border_color(`${color}88`)))
       .child(div().absolute().top(0).left(0).size(RING).rounded_full().bg(t.chrome ?? "#101114"))
       .child(svg(`${DECK}${deckArc(100)}`).absolute().top(0).left(0).size(RING).text_color("#ffffff12"))
       .child(glow)
@@ -330,10 +477,11 @@ export default class PulseSide extends View {
     const netColor = tone === "net" ? NET : tone === "netSlow" ? TONE.warn : CORAL;
     return v_flex().id("pulse").size_full().pt(8).px(8)
       .child(v_flex().flex_1().bg(t.surface).rounded_t(12).border_t_1().border_color("#ffffff0d").px(12).pt(12).gap(10)
-        .child(h_flex().h(RING).px(8).justify_between()
+        .child(Popup.new("pulse-procs", h_flex().h(RING).px(8).justify_between()
           .child(this.deckRing(t, "cpu", "CPU"))
           .child(this.deckRing(t, "mem", "memory"))
-          .child(this.deckRing(t, "gpu", "GPU")))
+          .child(this.deckRing(t, "gpu", "GPU"))).anchor("top_left")
+          .when(Boolean(this.pop), (el) => el.content(this.popup(t, this.pop))))
         .child(v_flex().gap(3)
           .child(h_flex().h(14).justify_between().text_size(11)
             .child(div().text_color(t.muted).child("Network"))

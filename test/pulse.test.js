@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   TILES, TILE_MS, activityCells, addActivity, arcFile, arcSvg, cpuPercent, netTone, parseConnect, parseGpu, parseTopCpu, parseMemUsed, parsePing,
   pingLevel, pingText, pushSample, snap, tileAlpha,
+  gpuShares, mbText, memMb, parseGpuClients, parsePsNames, parseTopProcs, topArgs,
 } from "../lib/pulse.js";
 
 test("ping: time from ping output, null when lost", () => {
@@ -79,4 +80,60 @@ test("network probe: curl time_connect in seconds → ms; failure → null", () 
   assert.equal(parseConnect("0.000000", 28), null);
   assert.equal(parseConnect("0.000000", 0), null);
   assert.equal(parseConnect("", 7), null);
+});
+
+test("process popup: top rows from the last sample, MEM column → MB", () => {
+  const out = [
+    "Processes: 700 total", "CPU usage: 5.0% user, 5.0% sys, 90.0% idle", "",
+    "PID    %CPU MEM   COMMAND", "1      99.0 10M   first sample", "",
+    "CPU usage: 20.0% user, 10.0% sys, 70.0% idle", "",
+    "PID    %CPU MEM   COMMAND      ",
+    "30696  67.5 1351M dotnet       ",
+    "42278  0.0  683M+ Google Chrome He",
+    "0      8.0  2G-   kernel_task  ",
+  ].join("\n");
+  assert.deepEqual(parseTopProcs(out), [
+    { pid: 30696, cpu: 67.5, mb: 1351, name: "dotnet" },
+    { pid: 42278, cpu: 0, mb: 683, name: "Google Chrome He" },
+    { pid: 0, cpu: 8, mb: 2048, name: "kernel_task" },
+  ]);
+  assert.deepEqual(parseTopProcs("no header"), []);
+  assert.equal(memMb("512K"), 0.5);
+  assert.equal(memMb("—"), null);
+  assert.deepEqual(topArgs("mem", 1), ["-l", "1", "-s", "1", "-n", "5", "-o", "mem", "-stats", "pid,cpu,mem,command"]);
+  assert.equal(mbText(683.4), "683 MB");
+  assert.equal(mbText(2560), "2.5 GB");
+});
+
+test("process popup: GPU time per process from ioreg, share between two samples", () => {
+  const sample = (ws, saf) => [
+    "+-o AGXDeviceUserClient  <class AGXDeviceUserClient, id 0x1>",
+    "    {", '      "AppUsage" = ()', '      "IOUserClientCreator" = "pid 399, WindowServer"', "    }",
+    "+-o AGXDeviceUserClient  <class AGXDeviceUserClient, id 0x2>",
+    "    {", `      "AppUsage" = ({"API"="Metal","lastSubmittedTime"=1,"accumulatedGPUTime"=${ws}},{"API"="Metal","accumulatedGPUTime"=1000})`,
+    '      "IOUserClientCreator" = "pid 399, WindowServer"', "    }",
+    "+-o AGXDeviceUserClient  <class AGXDeviceUserClient, id 0x3>",
+    "    {", `      "AppUsage" = ({"API"="Metal","accumulatedGPUTime"=${saf}})`,
+    '      "IOUserClientCreator" = "pid 960, com.apple.Safari"', "    }",
+    "+-o AGXDeviceUserClient  <class AGXDeviceUserClient, id 0x4>", "    {", '      "AppUsage" = ()', "    }",
+  ].join("\n");
+  const a = parseGpuClients(sample(5000, 100));
+  assert.deepEqual(a.get(399), { name: "WindowServer", ns: 6000 });
+  assert.equal(a.size, 2);
+  // 1 s apart: WindowServer used 0.25 s of GPU (25 %), Safari 0.5 s (50 %).
+  const b = parseGpuClients(sample(5000 + 250e6, 100 + 500e6));
+  b.set(7, { name: "new one", ns: 9e9 });
+  assert.deepEqual(gpuShares(a, b, 1000), [
+    { pid: 960, name: "com.apple.Safari", pct: 50 },
+    { pid: 399, name: "WindowServer", pct: 25 },
+  ]);
+  assert.deepEqual(gpuShares(null, b, 1000), []);
+  assert.deepEqual(gpuShares(b, a, 1000), []); // counters went down: no negative load
+});
+
+test("process popup: full names from ps", () => {
+  const names = parsePsNames("  399 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer\n"
+    + "42278 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome Helper (Renderer)\n");
+  assert.equal(names.get(399), "WindowServer");
+  assert.equal(names.get(42278), "Google Chrome Helper (Renderer)");
 });
