@@ -49,12 +49,14 @@ export class PrsTab {
     this.off = new Set(); // repo folders left out of All repos
     this.offText = null; // the file as last read or written (writeTextFile's expected)
     this.mine = localStorage.getItem("rail.prs.all") !== "1"; // Mine by default: PRs of others are noise
+    this.gen = 0; // + 1 on each Mine / All switch
   }
 
   // Mine / All: the lists are fetched again (gh filters Mine on GitHub's side)
   setMine(mine, cx) {
     if (mine === this.mine) return;
     this.mine = mine;
+    this.gen += 1; // a load started before this switch drops what it fetched
     localStorage.setItem("rail.prs.all", mine ? "0" : "1");
     for (const d of this.data.values()) d.prs = d.merged = undefined;
     this.loadedAt = 0;
@@ -186,19 +188,19 @@ export class PrsTab {
     if (this.loading) return;
     this.loading = true;
     const mine = this.mine;
+    const gen = this.gen;
     const want = this.at === ALL ? this.ticked() : [this.repo()].filter(Boolean);
     cx.spawn(async (cx) => {
       try {
         if (!this.me) this.me = ((await gh(["api", "user", "-q", ".login"])) ?? "").trim() || null;
         for (const r of want) {
-          const d = this.data.get(r.path) ?? {};
+          const d = { ...this.data.get(r.path) }; // a copy: a switch meanwhile must not get this filter's lists
           if (d.slug === undefined) {
             const url = await exec("git", ["remote", "get-url", "origin"], { cwd: r.path, timeout: 5000 }).catch(() => null);
             d.slug = url?.code === 0 ? githubRepo(url.stdout) : null;
           }
           if (d.slug) {
             const open = await gh(boardArgs(d.slug, mine));
-            if (mine !== this.mine) break; // switched meanwhile: drop this list, the next load fetches the other
             d.error = open === null ? "no data: gh" : null;
             try {
               d.prs = open === null ? d.prs ?? [] : JSON.parse(open);
@@ -209,15 +211,16 @@ export class PrsTab {
             const gate = { ci: d.slug, branch: "main" };
             d.main = gateRows(gate, (await gh(ghArgs(gate))) ?? "x")[0];
           }
+          if (gen !== this.gen) break; // switched meanwhile: drop it, the next load fetches the other filter
           this.data.set(r.path, d);
           cx.notify();
         }
-        if (mine !== this.mine) return;
+        if (gen !== this.gen) return;
         this.loadedAt = Date.now();
         setShared("rail.prboard", { ts: this.loadedAt, note: summary(this.board()) });
       } finally {
         this.loading = false;
-        if (mine !== this.mine) this.load(cx); // switched while loading: these lists were for the other filter
+        if (gen !== this.gen) this.load(cx); // switched while loading: these lists were for the other filter
       }
       cx.notify();
     });

@@ -127,3 +127,9 @@ test("stacks: only a stack with a PR of yours; others' stacks stay in their grou
   assert.deepEqual(b.stacks.map((st) => st.rows.map((r) => r.number)), [[5, 6]]);
   assert.deepEqual(b.groups.map((g) => [g.key, g.rows.map((r) => r.number)]), [["others", [1, 2]]]);
 });
+
+test("stacks: a fork's branch named like one here is not a base", () => {
+  const on = (number, head, base, fork = false) => ({ repo: "A", pr: pr({ number, headRefName: head, baseRefName: base, isCrossRepository: fork }) });
+  const b = buildBoard([on(10, "x-1", "main"), on(11, "x-2", "x-1"), on(7, "main", "main", true)], "me");
+  assert.deepEqual(b.stacks.map((st) => st.rows.map((r) => r.number)), [[10, 11]]);
+});
