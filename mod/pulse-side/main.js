@@ -30,7 +30,7 @@ const POP_W = 250; // the process popup
 const POP_EVERY_MS = 1500;
 const POP_MOTION = { in: 260, out: 180, slide: 10, bar: 700 }; // ms, px: the popup fades in sliding out of the sidebar
 const BAR_W = POP_W - 24;
-const ROW_X = 28; // sidebar edge → the ring row: deck px 8 + card px 12 + row px 8
+const ROW_X = 20; // sidebar edge → the ring row (the Popup trigger, its own px 8 inside): deck px 8 + card px 12
 
 const hhmm = (ms) => {
   const d = new Date(ms);
@@ -145,6 +145,7 @@ export default class PulseSide extends View {
     if (!this.open && this.closed?.key === key && Date.now() - this.closed.at < 400) return;
     if (this.open === key) return this.close(cx);
     this.open = key;
+    this.procs.mem = this.procs.gpu = null; // null: not measured yet; rows of an earlier open are not live
     this.pop = { key, in: false };
     this.watch(cx);
     cx.notify();
@@ -190,7 +191,12 @@ export default class PulseSide extends View {
       this.memTotal ??= Number(await out("sysctl", ["-n", "hw.memsize"])) / 1048576 || null;
       let gpu = null;
       while (this.open) {
+        if (window()?.visible === false || this.width() < NARROW_PX) { // hidden, or narrow (no popup there): stop
+          this.close(cx);
+          break;
+        }
         const key = this.open;
+        if (key !== "gpu") gpu = null; // a GPU sample from before another ring would average over that time
         let wait = POP_EVERY_MS;
         if (key === "mem") this.procs.mem = parseTopProcs(await out("top", topArgs("mem", 1)));
         if (key === "gpu") {
@@ -199,7 +205,7 @@ export default class PulseSide extends View {
           else wait = 500; // GPU load is a difference of two samples: take the second one soon
           gpu = now;
         }
-        const pids = this.procs[key].map((p) => p.pid).filter((pid) => !this.names.has(pid));
+        const pids = (this.procs[key] ?? []).map((p) => p.pid).filter((pid) => !this.names.has(pid));
         if (pids.length) {
           for (const [pid, name] of parsePsNames(await out("ps", ["-o", "pid=,comm=", "-p", pids.join(",")]))) this.names.set(pid, name);
         }
@@ -214,13 +220,13 @@ export default class PulseSide extends View {
     const name = (p) => this.names.get(p.pid) ?? p.name;
     if (key === "cpu") return this.procs.cpu.map((p) => ({ id: p.pid, name: name(p), value: `${Math.round(p.cpu)} %`, frac: p.cpu / 100 }));
     if (key === "mem") {
-      return this.procs.mem.filter((p) => p.mb !== null).map((p) => ({
+      return (this.procs.mem ?? []).filter((p) => p.mb !== null).map((p) => ({
         id: p.pid, name: name(p), value: mbText(p.mb),
         note: this.memTotal ? `${Math.max(1, Math.round((p.mb / this.memTotal) * 100))} %` : "",
         frac: this.memTotal ? p.mb / this.memTotal : 0,
       }));
     }
-    return this.procs.gpu.map((p) => ({ id: p.pid, name: name(p), value: `${Math.round(p.pct)} %`, frac: p.pct / 100 }));
+    return (this.procs.gpu ?? []).map((p) => ({ id: p.pid, name: name(p), value: `${Math.round(p.pct)} %`, frac: p.pct / 100 }));
   }
 
   popup(t, { key, in: shown }) {
@@ -243,7 +249,7 @@ export default class PulseSide extends View {
       .child(div().relative().w(BAR_W).h(3).rounded(2).bg("#ffffff0c")
         .child(bar(`glow-${key}-${r.id}`, 5, -1, r, 2).bg(color).opacity(0.22))
         .child(bar(`bar-${key}-${r.id}`, 3, 0, r, 0).bg(color)));
-    const empty = key === "gpu" && !this.procs.gpu.length && this.watching ? "measuring…" : "nothing busy";
+    const empty = this.procs[key] === null ? "measuring…" : "nothing busy";
     // The popup pins its top-left under the row's left end: shift it past the sidebar, level with the rings.
     const panel = v_flex().id("procs-panel").relative().w(POP_W).p(12).gap(10).left(shown ? 0 : -POP_MOTION.slide)
       .bg(t.popover ?? t.surface).border_1().border_color(`${color}2e`).rounded(12).shadow_lg()
