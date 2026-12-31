@@ -73,6 +73,8 @@ test("boardArgs: open PRs of one repo with who asked whom", () => {
   const a = boardArgs("NoneTypez/aio");
   assert.deepEqual(a.slice(0, 5), ["pr", "list", "-R", "NoneTypez/aio", "--state"]);
   assert.ok(a.join(" ").includes("reviewRequests") && a.join(" ").includes("author"));
+  assert.ok(!a.includes("--search"));
+  assert.deepEqual(boardArgs("NoneTypez/aio", true).slice(-2), ["--search", "involves:@me OR review-requested:@me"]);
 });
 
 test("iconOf: the Octicon of each group; a conflict shows alert, failed checks x-circle", () => {

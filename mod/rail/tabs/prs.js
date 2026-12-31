@@ -48,6 +48,18 @@ export class PrsTab {
     this.loadedAt = 0;
     this.off = new Set(); // repo folders left out of All repos
     this.offText = null; // the file as last read or written (writeTextFile's expected)
+    this.mine = localStorage.getItem("rail.prs.all") !== "1"; // Mine by default: PRs of others are noise
+  }
+
+  // Mine / All: the lists are fetched again (gh filters Mine on GitHub's side)
+  setMine(mine, cx) {
+    if (mine === this.mine) return;
+    this.mine = mine;
+    localStorage.setItem("rail.prs.all", mine ? "0" : "1");
+    for (const d of this.data.values()) d.prs = d.merged = undefined;
+    this.loadedAt = 0;
+    this.load(cx);
+    cx.notify();
   }
 
   start(cfg, cx) {
@@ -173,6 +185,7 @@ export class PrsTab {
   load(cx) {
     if (this.loading) return;
     this.loading = true;
+    const mine = this.mine;
     const want = this.at === ALL ? this.ticked() : [this.repo()].filter(Boolean);
     cx.spawn(async (cx) => {
       try {
@@ -184,24 +197,27 @@ export class PrsTab {
             d.slug = url?.code === 0 ? githubRepo(url.stdout) : null;
           }
           if (d.slug) {
-            const open = await gh(boardArgs(d.slug));
+            const open = await gh(boardArgs(d.slug, mine));
+            if (mine !== this.mine) break; // switched meanwhile: drop this list, the next load fetches the other
             d.error = open === null ? "no data: gh" : null;
             try {
               d.prs = open === null ? d.prs ?? [] : JSON.parse(open);
             } catch {
               d.prs = [];
             }
-            d.merged = mergedRows((await gh(mergedTodayArgs(d.slug))) ?? "[]");
+            d.merged = mergedRows((await gh(mergedTodayArgs(d.slug, mine))) ?? "[]");
             const gate = { ci: d.slug, branch: "main" };
             d.main = gateRows(gate, (await gh(ghArgs(gate))) ?? "x")[0];
           }
           this.data.set(r.path, d);
           cx.notify();
         }
+        if (mine !== this.mine) return;
         this.loadedAt = Date.now();
         setShared("rail.prboard", { ts: this.loadedAt, note: summary(this.board()) });
       } finally {
         this.loading = false;
+        if (mine !== this.mine) this.load(cx); // switched while loading: these lists were for the other filter
       }
       cx.notify();
     });
@@ -450,6 +466,12 @@ export class PrsTab {
       .child(secs === null ? "gh: first poll…" : `gh every 60 s · updated ${secs} s ago${errors.length ? " · gh failed: list may be stale" : ""}`));
     return v_flex().size_full().min_h(0).px(8).pt(4).gap(8).text_size(12.5)
       .child(h_flex().flex_none().gap(6).items_center().child(this.picker(t)).child(this.refresh(t)).child(this.mainChip(t)))
+      .child(h_flex().flex_none().px(6).gap(10).text_size(11.5).items_center()
+        .children([[true, "Mine"], [false, "All PRs"]].map(([mine, label]) => div().id(`pr-filter-${label}`).cursor_pointer()
+          .text_color(mine === this.mine ? t.foreground : t.dim).when(mine === this.mine, (el) => el.font_medium())
+          .when(mine, (el) => el.tooltip("Yours, assigned, mentioned, commented on,\nor review asked of you or your team"))
+          .on_click((_e, cx) => this.setMine(mine, cx))
+          .child(label))))
       .child(this.belt(t, b))
       .child(v_flex().id("pr-list").flex_1().min_h(0).gap(6).pb(8).overflow_y_scrollbar().children(list));
   }
