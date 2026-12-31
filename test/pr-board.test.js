@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { boardArgs, buildBoard, groupOf, iconOf, prLine, summary } from "../lib/pr-board.js";
+import { boardArgs, buildBoard, groupOf, iconOf, prLine, stackName, summary } from "../lib/pr-board.js";
 
 const ok = [{ status: "COMPLETED", conclusion: "SUCCESS" }];
 const run = [{ status: "COMPLETED", conclusion: "SUCCESS" }, { status: "IN_PROGRESS", conclusion: null }];
@@ -73,6 +73,8 @@ test("boardArgs: open PRs of one repo with who asked whom", () => {
   const a = boardArgs("NoneTypez/aio");
   assert.deepEqual(a.slice(0, 5), ["pr", "list", "-R", "NoneTypez/aio", "--state"]);
   assert.ok(a.join(" ").includes("reviewRequests") && a.join(" ").includes("author"));
+  assert.ok(!a.includes("--search"));
+  assert.deepEqual(boardArgs("NoneTypez/aio", true).slice(-2), ["--search", "involves:@me OR review-requested:@me"]);
 });
 
 test("iconOf: the Octicon of each group; a conflict shows alert, failed checks x-circle", () => {
@@ -82,4 +84,52 @@ test("iconOf: the Octicon of each group; a conflict shows alert, failed checks x
   assert.equal(iconOf(pr({ mergeable: "CONFLICTING" }), "failing"), "alert");
   assert.equal(iconOf(pr({ statusCheckRollup: bad }), "failing"), "x-circle");
   for (const g of ["in_review", "checks", "draft", "others"]) assert.ok(iconOf(pr({}), g));
+});
+
+test("stacks: a PR based on another open PR's branch joins its stack, bottom first; the belt still counts it", () => {
+  const on = (number, head, base, o = {}) => pr({ number, headRefName: head, baseRefName: base, ...o });
+  const items = [
+    { repo: "A", pr: on(14, "feat/auth-ui", "feat/auth-api", { statusCheckRollup: run }) },
+    { repo: "A", pr: on(12, "feat/auth-db", "main", { reviewDecision: "APPROVED" }) },
+    { repo: "A", pr: on(13, "feat/auth-api", "feat/auth-db") },
+    { repo: "A", pr: on(20, "fix/typo", "main") },
+    { repo: "B", pr: on(3, "feat/auth-db", "main") }, // same branch name in another repo: not part of A's stack
+  ];
+  const b = buildBoard(items, "me");
+  assert.equal(b.stacks.length, 1);
+  const [st] = b.stacks;
+  assert.deepEqual([st.id, st.name, st.base, st.repo], ["A#12", "feat/auth", "main", "A"]);
+  assert.deepEqual(st.rows.map((r) => [r.number, r.group]), [[12, "ready"], [13, "in_review"], [14, "checks"]]);
+  assert.deepEqual(b.groups.map((g) => [g.key, g.rows.map((r) => `${r.repo}${r.number}`)]), [["in_review", ["A20", "B3"]]]);
+  assert.deepEqual(b.belt, { you: 0, ready: 1, review: 3, checks: 1 });
+  assert.equal(b.open, 5);
+});
+
+test("stacks: two PRs on one base branch both follow it; no stack without a PR on top", () => {
+  const on = (number, head, base) => ({ repo: "A", pr: pr({ number, headRefName: head, baseRefName: base }) });
+  const b = buildBoard([on(1, "base", "main"), on(3, "b", "base"), on(2, "a", "base"), on(9, "solo", "main")], "me");
+  assert.deepEqual(b.stacks.map((st) => st.rows.map((r) => r.number)), [[1, 2, 3]]);
+  assert.deepEqual(buildBoard([on(9, "solo", "main")], "me").stacks, []);
+});
+
+test("stackName: the branches' common start, cut back to a whole word", () => {
+  assert.equal(stackName(["feat/auth-db", "feat/auth-api"]), "feat/auth");
+  assert.equal(stackName(["chore/874-drop-legacy", "chore/874-move-panel"]), "chore/874");
+  assert.equal(stackName(["wave-6", "wave-7", "wave-8"]), "wave");
+  assert.equal(stackName(["feat/a", "feat/b"]), "feat/a"); // only the type in common
+  assert.equal(stackName(["x", "y"]), "x");
+  assert.equal(stackName(["base", "base-ui"]), "base");
+});
+
+test("stacks: only a stack with a PR of yours; others' stacks stay in their groups", () => {
+  const on = (number, head, base, login) => ({ repo: "A", pr: pr({ number, headRefName: head, baseRefName: base, author: { login } }) });
+  const b = buildBoard([on(1, "x-1", "main", "ann"), on(2, "x-2", "x-1", "ann"), on(5, "y-1", "main", "ann"), on(6, "y-2", "y-1", "me")], "me");
+  assert.deepEqual(b.stacks.map((st) => st.rows.map((r) => r.number)), [[5, 6]]);
+  assert.deepEqual(b.groups.map((g) => [g.key, g.rows.map((r) => r.number)]), [["others", [1, 2]]]);
+});
+
+test("stacks: a fork's branch named like one here is not a base", () => {
+  const on = (number, head, base, fork = false) => ({ repo: "A", pr: pr({ number, headRefName: head, baseRefName: base, isCrossRepository: fork }) });
+  const b = buildBoard([on(10, "x-1", "main"), on(11, "x-2", "x-1"), on(7, "main", "main", true)], "me");
+  assert.deepEqual(b.stacks.map((st) => st.rows.map((r) => r.number)), [[10, 11]]);
 });
