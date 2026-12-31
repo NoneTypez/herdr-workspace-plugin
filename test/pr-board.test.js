@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { boardArgs, buildBoard, groupOf, iconOf, prLine, stackName, summary } from "../lib/pr-board.js";
+import { GROUPS, boardArgs, buildBoard, groupOf, iconOf, prLine, stackName, summary } from "../lib/pr-board.js";
 
 const ok = [{ status: "COMPLETED", conclusion: "SUCCESS" }];
 const run = [{ status: "COMPLETED", conclusion: "SUCCESS" }, { status: "IN_PROGRESS", conclusion: null }];
@@ -62,9 +62,9 @@ test("buildBoard: groups in order, empty ones left out, belt counts", () => {
     { repo: "A", pr: pr({ number: 7, statusCheckRollup: run }) },
   ];
   const b = buildBoard(prs, "me", Date.parse("2026-12-14T12:00:00Z"));
-  assert.deepEqual(b.groups.map((g) => [g.key, g.rows.map((r) => r.number)]), [["rev_me", [5]], ["ready", [6]], ["checks", [7]]]);
+  assert.deepEqual(b.groups.map((g) => [g.key, g.rows.map((r) => r.number)]), [["ready", [6]], ["rev_me", [5]], ["checks", [7]]]);
   assert.deepEqual(b.belt, { you: 1, ready: 1, review: 0, checks: 1 });
-  assert.equal(b.groups[0].rows[0].repo, "T");
+  assert.equal(b.groups[1].rows[0].repo, "T");
   assert.equal(summary(b), "3 open · 1 needs you");
   assert.equal(summary(buildBoard([], "me")), "no open PRs");
 });
@@ -132,4 +132,9 @@ test("stacks: a fork's branch named like one here is not a base", () => {
   const on = (number, head, base, fork = false) => ({ repo: "A", pr: pr({ number, headRefName: head, baseRefName: base, isCrossRepository: fork }) });
   const b = buildBoard([on(10, "x-1", "main"), on(11, "x-2", "x-1"), on(7, "main", "main", true)], "me");
   assert.deepEqual(b.stacks.map((st) => st.rows.map((r) => r.number)), [[10, 11]]);
+});
+
+test("GROUPS: green, then red, then review asked of you, before the Stacks block; the rest after it", () => {
+  assert.deepEqual(GROUPS.filter((g) => g.top).map((g) => g.key), ["ready", "changes", "failing", "rev_me"]);
+  assert.ok(GROUPS.slice(0, 4).every((g) => g.top) && GROUPS.slice(4).every((g) => !g.top));
 });

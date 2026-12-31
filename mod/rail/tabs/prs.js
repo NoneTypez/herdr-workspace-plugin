@@ -438,16 +438,18 @@ export class PrsTab {
     const noSlug = shown.length === 1 && this.data.get(shown[0].path)?.slug === null;
     const errors = shown.map((r) => this.data.get(r.path)?.error).filter(Boolean);
     const list = [];
+    const group = (g) => {
+      list.push(h_flex().flex_none().h(16).px(4).justify_between().text_size(11.5).text_color(g.tone === "dim" ? t.dim : this.toneColor(t, g.tone))
+        .child(g.title).child(String(g.rows.length)));
+      for (const r of g.rows) list.push(this.card(t, g, r, w));
+    };
+    b.groups.filter((g) => g.top).forEach(group); // green, red, review asked of you: always first
     if (b.stacks.length) {
       list.push(h_flex().flex_none().h(16).px(4).justify_between().text_size(11.5).text_color(t.muted)
         .child("Stacks").child(String(b.stacks.length)));
       for (const st of b.stacks) list.push(this.stack(t, st, w));
     }
-    for (const g of b.groups) {
-      list.push(h_flex().flex_none().h(16).px(4).justify_between().text_size(11.5).text_color(g.tone === "dim" ? t.dim : this.toneColor(t, g.tone))
-        .child(g.title).child(String(g.rows.length)));
-      for (const r of g.rows) list.push(this.card(t, g, r, w));
-    }
+    b.groups.filter((g) => !g.top).forEach(group);
     if (!b.groups.length && !b.stacks.length) {
       const why = !this.loadedAt ? "loading…" : noSlug ? "not on GitHub" : errors.length ? errors[0] : "No open PRs";
       list.push(div().flex_none().py(18).text_center().text_size(12).text_color(t.dim).child(why));
