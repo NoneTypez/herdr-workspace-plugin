@@ -10,7 +10,7 @@ import { gateRows, ghArgs, mergedRows } from "../lib/gates.js";
 import { configRepos, indexOfRepo, openRoots } from "../lib/open-repos.js";
 import { menuRepos, parseStore, rememberOpen, removeRepo, updateStore } from "../lib/known-repos.js";
 import { refreshGithub, storeIo } from "../lib/known-repos-io.js";
-import { boardArgs, buildBoard, mergedTodayArgs, summary } from "../lib/pr-board.js";
+import { GROUPS, boardArgs, buildBoard, mergedTodayArgs, summary } from "../lib/pr-board.js";
 import { NEON } from "../lib/deck.js";
 import { neonEdge } from "../lib/neon-view.js";
 
@@ -19,6 +19,8 @@ const GITHUB_CHECK_MS = 5 * 60000; // is the 30-min GitHub refresh due? (lib/kno
 const DECK = "mods/rail/deck/";
 const ALL = -1;
 const CARD_H = 42;
+const STACK_PAD = 6; // a stack block's padding and the gap between its cards
+const RAIL_W = 16; // the rail beside a stack's cards: a line with one node per PR
 const SPIN = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]; // as the rail's subagent spinner (main.js)
 const SPIN_MS = 90;
 const OCTICONS = "mods/rail/octicons/"; // GitHub's Octicons (MIT, octicons/LICENSE), tinted by text_color
@@ -372,6 +374,42 @@ export class PrsTab {
       .child(edge ?? div().absolute().left(1).top(1).child(content));
   }
 
+  // Stacked PRs (lib/pr-board.js stacksOf): one framed block, its PRs bottom first along a rail; a node in each PR's tone.
+  stack(t, st, w) {
+    const cardW = w - 2 * STACK_PAD - 2 - RAIL_W;
+    const you = st.rows.filter((r) => r.group === "rev_me" || r.group === "changes").length;
+    const head = h_flex().id(`stack-head-${st.id}`).h(18).px(2).gap(6).items_center().text_size(12).min_w(0)
+      .child(svg(`${OCTICONS}stack.svg`).size(13).flex_none().text_color(t.muted))
+      .when(this.at === ALL, (el) => el.child(div().flex_none().text_color(t.muted).child(st.repo.name)))
+      .child(div().flex_1().min_w(0).truncate().font_semibold().text_color(t.foreground).child(st.name))
+      .when(you > 0, (el) => el.child(div().flex_none().text_size(11).text_color(YOU).child(`◆${you}`)))
+      .child(div().flex_none().text_size(11).text_color(t.dim).child(`${st.rows.length} PRs`))
+      .tooltip(`Stack ${st.name}: ${st.rows.length} PRs, each based on the one above it, the first on ${st.base}\nmerge them in this order`);
+    const n = st.rows.length;
+    const line = "#ffffff1c";
+    const mid = CARD_H / 2;
+    // The rail starts at the branch the stack sits on: a hollow node, then one filled node per PR.
+    const trunk = h_flex().h(14).gap(2).items_center()
+      .child(div().relative().w(RAIL_W).h(14).flex_none()
+        .child(div().absolute().left(RAIL_W / 2 - 1).top(7).w(1.5).h(7 + STACK_PAD).bg(line))
+        .child(div().absolute().left(RAIL_W / 2 - 4.5).top(2.5).size(9).rounded_full().border_1().border_color(t.dim).bg(t.surface)))
+      .child(div().min_w(0).truncate().text_size(11).text_color(t.dim).child(st.base));
+    const rows = st.rows.map((r, i) => {
+      const g = GROUPS.find((x) => x.key === r.group);
+      const color = g.tone === "dim" ? t.dim : this.toneColor(t, g.tone);
+      const rail = div().relative().w(RAIL_W).h(CARD_H).flex_none()
+        // the line runs on through the gap to the next card, so the rail reads as one stroke
+        .child(div().absolute().left(RAIL_W / 2 - 1).top(-STACK_PAD / 2).w(1.5)
+          .h(mid + STACK_PAD / 2 + (i === n - 1 ? 0 : mid + STACK_PAD / 2)).bg(line))
+        .child(div().absolute().left(RAIL_W / 2 - 6).top(mid - 6).size(12).rounded_full().bg(`${color}2e`))
+        .child(div().absolute().left(RAIL_W / 2 - 3.5).top(mid - 3.5).size(7).rounded_full().bg(color));
+      return h_flex().flex_none().child(rail).child(this.card(t, g, r, cardW));
+    });
+    return v_flex().id(`stack-${st.id}`).flex_none().w(w).p(STACK_PAD).gap(STACK_PAD).rounded(10)
+      .bg("#ffffff05").border_1().border_color("#ffffff12")
+      .child(head).child(trunk).children(rows);
+  }
+
   render(t, cx) {
     const W = this.view.width();
     const w = W - 16;
@@ -381,12 +419,17 @@ export class PrsTab {
     const noSlug = shown.length === 1 && this.data.get(shown[0].path)?.slug === null;
     const errors = shown.map((r) => this.data.get(r.path)?.error).filter(Boolean);
     const list = [];
+    if (b.stacks.length) {
+      list.push(h_flex().flex_none().h(16).px(4).justify_between().text_size(11.5).text_color(t.muted)
+        .child("Stacks").child(String(b.stacks.length)));
+      for (const st of b.stacks) list.push(this.stack(t, st, w));
+    }
     for (const g of b.groups) {
       list.push(h_flex().flex_none().h(16).px(4).justify_between().text_size(11.5).text_color(g.tone === "dim" ? t.dim : this.toneColor(t, g.tone))
         .child(g.title).child(String(g.rows.length)));
       for (const r of g.rows) list.push(this.card(t, g, r, w));
     }
-    if (!b.groups.length) {
+    if (!b.groups.length && !b.stacks.length) {
       const why = !this.loadedAt ? "loading…" : noSlug ? "not on GitHub" : errors.length ? errors[0] : "No open PRs";
       list.push(div().flex_none().py(18).text_center().text_size(12).text_color(t.dim).child(why));
     }
