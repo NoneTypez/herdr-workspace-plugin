@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildIssueBoard, closedRows, groupOf, issueArgs, issueLine, markRead, summary, unreadArgs, unreadOf } from "../lib/issue-board.js";
+import { buildIssueBoard, closedRows, groupOf, issueArgs, issueLine, keyOf, markRead, summary, unreadArgs, unreadOf } from "../lib/issue-board.js";
 
 const NOW = Date.parse("2026-12-14T12:00:00Z");
 const issue = (over = {}) => ({ number: 1, title: "t", url: "u", author: { login: "bob" }, assignees: [], milestone: null,
@@ -61,4 +61,10 @@ test("unreadOf: nothing is news on the first run or in a repo seen for the first
   assert.deepEqual(unreadOf(next.seen, ["o/a#2", "o/b#7"], ["o/a", "o/b"]).unread, ["o/a#2"]);
   const read = markRead(next.seen, ["o/a#2"]);
   assert.deepEqual(unreadOf(read, ["o/a#2", "o/b#7"], ["o/a", "o/b"]).unread, []);
+});
+
+test("keys are lower case, so a clone's origin in another case still matches gh search; old mixed-case files still read", () => {
+  assert.equal(keyOf("Org/Repo", 5), "org/repo#5");
+  const seen = { repos: ["Org/Repo"], keys: ["Org/Repo#1"] };
+  assert.deepEqual(unreadOf(seen, [keyOf("Org/Repo", 1), keyOf("org/repo", 2)], ["org/REPO"]).unread, ["org/repo#2"]);
 });

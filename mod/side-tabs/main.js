@@ -207,12 +207,15 @@ export default class SideTabs extends View {
 
   signal(cx) {
     if (!this.cfg) return;
-    // left the Issues tab: what it showed as new is read now
+    // left the Issues tab: what it showed as new is read now (only those: other repos' new ones stay new)
     const tab = findNode(layout(), STACK_ID)?.active;
-    if (this.lastTab === "issues" && tab !== "issues" && this.issues.unread.length && this.seenIssues !== undefined) {
-      this.saveSeen(markRead(this.seenIssues, this.issues.unread));
-      this.issues = { ...this.issues, unread: [] };
-      setShared("rail.issues.unread", { keys: [] });
+    const shown = new Set(shared("rail.issueboard")?.keys ?? []);
+    const read = this.issues.unread.filter((k) => shown.has(k));
+    if (this.lastTab === "issues" && tab !== "issues" && read.length && this.seenIssues !== undefined) {
+      this.saveSeen(markRead(this.seenIssues, read));
+      const unread = this.issues.unread.filter((k) => !shown.has(k));
+      this.issues = { ...this.issues, unread };
+      setShared("rail.issues.unread", { keys: unread });
       cx.notify();
     }
     this.lastTab = tab;
@@ -368,8 +371,9 @@ export default class SideTabs extends View {
     }
     if (id === "issues") {
       const { open, unread } = this.issues;
-      const line = shared("rail.issueboard")?.note ?? (open ? `${open} open` : ""); // the Issues tab's own line, once it has loaded
-      return [line, unread.length ? `${unread.length} new` : null].filter(Boolean).join(" · ");
+      const board = shared("rail.issueboard"); // the Issues tab's own line and keys, once it has loaded
+      const fresh = board ? unread.filter((k) => board.keys.includes(k)).length : unread.length; // new in what the tab shows
+      return [board?.note ?? (open ? `${open} open` : ""), fresh ? `${fresh} new` : null].filter(Boolean).join(" · ");
     }
     // the PRs tab's own line (its repo picker, lib/pr-board.js summary), once it has loaded
     const board = shared("rail.prboard");

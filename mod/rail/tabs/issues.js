@@ -47,7 +47,8 @@ export class IssuesTab extends PrsTab {
         }
         if (gen !== this.gen) return;
         this.loadedAt = Date.now();
-        setShared("rail.issueboard", { ts: this.loadedAt, note: summary(this.board()) });
+        const board = this.board(); // keys: what the tab shows, the only issues leaving it marks read (side-tabs)
+        setShared("rail.issueboard", { ts: this.loadedAt, note: summary(board), keys: board.groups.flatMap((g) => g.rows.map((r) => r.key)) });
       } finally {
         this.loading = false;
         if (gen !== this.gen) this.load(cx); // switched while loading: these lists were for the other filter

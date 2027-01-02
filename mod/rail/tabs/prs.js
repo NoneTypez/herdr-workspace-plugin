@@ -65,7 +65,8 @@ export class PrsTab {
     cx.notify();
   }
 
-  start(cfg, cx) {
+  // OFF_FILE as it is on disk now (the other tab, PRs or Issues, may have changed it), then the lists
+  readOff(cx) {
     cx.spawn(async (cx) => {
       this.offText = await readTextFile(`${home()}/${OFF_FILE}`).catch(() => null);
       try {
@@ -74,10 +75,14 @@ export class PrsTab {
       if (this.at === ALL) this.load(cx);
       cx.notify();
     });
+  }
+
+  start(cfg, cx) {
+    this.readOff(cx);
     this.cfgRepos = configRepos(cfg);
     this.repos = this.cfgRepos;
     this.discover(cx, true);
-    cx.timer.every(EVERY_MS, (cx) => this.load(cx));
+    cx.timer.every(EVERY_MS, (cx) => (this.at === ALL ? this.readOff(cx) : this.load(cx)));
     this.github(cx);
     cx.timer.every(GITHUB_CHECK_MS, (cx) => this.github(cx));
   }
@@ -88,16 +93,25 @@ export class PrsTab {
   }
 
   // the box before a repo in the menu: in or out of All repos, kept in OFF_FILE
+  // (the PRs and Issues tabs share the file: each keeps its own copy of it)
   toggle(x, cx) {
-    if (this.off.has(x.path)) this.off.delete(x.path);
-    else this.off.add(x.path);
-    const text = JSON.stringify([...this.off]);
+    const out = !this.off.has(x.path);
+    const flip = (set) => (out ? set.add(x.path) : set.delete(x.path), set);
+    flip(this.off);
     if (!checking()) {
       const path = `${home()}/${OFF_FILE}`;
-      const write = () => writeTextFile(path, text, this.offText).then(() => { this.offText = text; });
-      write().catch(async () => { // changed on disk since read: take what is there as expected, write once more
+      const write = (set) => {
+        const text = JSON.stringify([...set]);
+        return writeTextFile(path, text, this.offText).then(() => { this.offText = text; });
+      };
+      write(this.off).catch(async () => { // the other tab wrote it since: flip this repo in what is there now
         this.offText = await readTextFile(path).catch(() => null);
-        await write();
+        let set = new Set();
+        try {
+          set = new Set(JSON.parse(this.offText ?? "[]"));
+        } catch {}
+        this.off = flip(set);
+        await write(this.off);
       }).catch(() => null);
     }
     if (this.at === ALL) this.load(cx);
