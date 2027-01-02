@@ -2,7 +2,8 @@
 //   "overview" — O4 «Lanes»: a lane per space (⌃N, its panes in neon; click opens, drop joins), the space on screen
 //                with its agents and subagents as tiles, and the waiting frame pinned under them;
 //   "git"      — branch graph with avatars (stage v7, tabs/git.js; props.full in a tab of its own, ⌘⇧G);
-//   "gates"    — PR / CI per project (stage v5, N5 look), from shared("rail.gates") that side-tabs fills.
+//   "gates"    — PR / CI per project (stage v5, N5 look), from shared("rail.gates") that side-tabs fills;
+//   "issues"   — the chosen repos' open issues that concern you (tabs/issues.js, built on the PRs tab).
 
 import { Background, PathBuilder, View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
@@ -14,6 +15,7 @@ import { loadNext } from "./lib/vault.js";
 import { GLYPH as GATE_GLYPH, shortGates } from "./lib/gates.js";
 import { GitTab } from "./tabs/git.js";
 import { PrsTab } from "./tabs/prs.js";
+import { IssuesTab } from "./tabs/issues.js";
 import { loadHigh } from "./lib/load.js";
 import { freshness } from "./lib/freshness.js";
 import { PROJECT_COLORS, doubleOrder, doublesOf } from "./lib/double.js";
@@ -66,6 +68,7 @@ export default class Rail extends View {
     }
     if (this.view === "git") this.git = new GitTab(this);
     if (this.view === "gates") this.prs = new PrsTab(this);
+    if (this.view === "issues") this.prs = new IssuesTab(this); // the same picker and cards: tabs/issues.js
     if (this.view === "menu") {
       this.at = 0;
       this.arm = null; // the item that asks for a second click (End terminal)
@@ -983,6 +986,9 @@ export default class Rail extends View {
     // PRs (canvas sketch Q4): its own picker on top, the list scrolls under it; folded, the old narrow column
     if (this.view === "gates" && !narrow && this.prs) {
       return v_flex().id("rail").size_full().min_h(0).child(this.prs.render(t, cx));
+    }
+    if (this.view === "issues" && this.prs) {
+      return v_flex().id("rail").size_full().min_h(0).child(narrow ? this.prs.renderNarrow(t) : this.prs.render(t, cx));
     }
     if (this.view === "overview" && !narrow) {
       let wait = null;

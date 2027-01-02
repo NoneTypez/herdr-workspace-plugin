@@ -272,6 +272,16 @@
               }
             },
             {
+              "id": "issues",
+              "type": "block",
+              "content": {
+                "mod": "rail",
+                "props": {
+                  "view": "issues"
+                }
+              }
+            },
+            {
               "id": "sidebar-lists",
               "type": "column",
               "children": [
