@@ -16,6 +16,11 @@ export class IssuesTab extends PrsTab {
     super(view, "rail.issues.all");
   }
 
+  start(cfg, cx) {
+    setShared("rail.issueboard", null); // shared values outlive a restart: last session's keys are not on screen now
+    super.start(cfg, cx);
+  }
+
   load(cx) {
     if (this.loading) return;
     this.loading = true;

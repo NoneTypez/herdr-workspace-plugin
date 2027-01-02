@@ -372,7 +372,7 @@ export default class SideTabs extends View {
     if (id === "issues") {
       const { open, unread } = this.issues;
       const board = shared("rail.issueboard"); // the Issues tab's own line and keys, once it has loaded
-      const fresh = board ? unread.filter((k) => board.keys.includes(k)).length : unread.length; // new in what the tab shows
+      const fresh = board ? unread.filter((k) => board.keys?.includes(k)).length : unread.length; // new in what the tab shows
       return [board?.note ?? (open ? `${open} open` : ""), fresh ? `${fresh} new` : null].filter(Boolean).join(" · ");
     }
     // the PRs tab's own line (its repo picker, lib/pr-board.js summary), once it has loaded

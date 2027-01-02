@@ -303,7 +303,10 @@ export class PrsTab {
       .on_click((_e, cx) => {
         if (!this.menu && Date.now() - (this.menuClosedAt ?? 0) < 400) return; // the press that closed it
         this.menu = !this.menu;
-        if (this.menu) this.discover(cx);
+        if (this.menu) {
+          this.discover(cx);
+          this.readOff(cx); // the other tab (PRs / Issues) may have ticked or unticked a repo meanwhile
+        }
         cx.notify();
       })
       .child(this.mark(t, r))
