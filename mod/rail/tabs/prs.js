@@ -10,7 +10,7 @@ import { gateRows, ghArgs, mergedRows } from "../lib/gates.js";
 import { configRepos, indexOfRepo, openRoots } from "../lib/open-repos.js";
 import { OFF_FILE, menuRepos, parseStore, rememberOpen, removeRepo, updateStore } from "../lib/known-repos.js";
 import { refreshGithub, storeIo } from "../lib/known-repos-io.js";
-import { GROUPS, boardArgs, buildBoard, mergedTodayArgs, summary } from "../lib/pr-board.js";
+import { BELT, GROUPS, boardArgs, buildBoard, mergedTodayArgs, onlyOf, summary } from "../lib/pr-board.js";
 import { NEON } from "../lib/deck.js";
 import { neonEdge } from "../lib/neon-view.js";
 
@@ -51,6 +51,49 @@ export class PrsTab {
     this.allKey = allKey; // localStorage: "1" when All is chosen (the Issues tab keeps its own)
     this.mine = localStorage.getItem(allKey) !== "1"; // Mine by default: PRs of others are noise
     this.gen = 0; // + 1 on each Mine / All switch
+    this.only = null; // { id, title, keys, fresh? }: the list shows only these groups (a belt column or a group's header)
+  }
+
+  // A click on a belt column or a group's header: only that; the same click again: everything.
+  pickOnly(only, cx) {
+    this.only = this.only?.id === only.id ? null : only; // id: the column's label or the group's key, not its title
+    cx.notify();
+  }
+
+  // a group's header (or the Stacks block's); a click shows only it
+  groupHead(t, g, color = g.tone === "dim" ? t.dim : this.toneColor(t, g.tone)) {
+    const on = this.only?.id === `group:${g.key}`;
+    return h_flex().id(`group-${g.key}`).flex_none().h(16).px(4).rounded(4).justify_between().text_size(11.5).cursor_pointer()
+      .text_color(color).hover((s) => s.bg(t.hover))
+      .tooltip(on ? "Show every group" : `Show only ${g.title}`)
+      .on_click((_e, cx) => this.pickOnly({ id: `group:${g.key}`, title: g.title, keys: [g.key] }, cx))
+      .child(g.title).child(String(g.rows.length));
+  }
+
+  // right of Mine · All while filtered: which group, × shows everything again
+  onlyChip(t) {
+    if (!this.only) return null;
+    return h_flex().flex_1().justify_end().child(h_flex().id("only-chip").h(18).px(6).gap(5).rounded(9).items_center().bg(t.surface).cursor_pointer()
+      .text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .tooltip("Show every group")
+      .on_click((_e, cx) => {
+        this.only = null;
+        cx.notify();
+      })
+      .child(div().max_w(140).truncate().child(`only ${this.only.title}`)).child("×"));
+  }
+
+  // one belt column: its bar, label and count; a click shows only its groups (dims the others while on)
+  beltSeg(t, label, n, color, keys, fresh = false) {
+    const on = this.only?.id === label;
+    const off = this.only && !on;
+    return v_flex().id(`belt-${label}`).flex_1().gap(4).px(2).py(2).rounded(5).cursor_pointer()
+      .when(on, (el) => el.bg("#ffffff0d")).hover((s) => s.bg(t.hover))
+      .tooltip(on ? "Show every group" : `Show only ${label}`)
+      .on_click((_e, cx) => this.pickOnly({ id: label, title: label, keys, fresh }, cx))
+      .child(div().h(4).rounded(2).bg(n ? (off ? `${color}40` : color) : "#ffffff14"))
+      .child(h_flex().gap(4).text_size(11).child(div().text_color(on ? t.foreground : n && !off ? t.muted : t.dim).child(label))
+        .child(div().text_color(n && !off ? t.foreground : t.dim).child(String(n))));
   }
 
   // Mine / All: the lists are fetched again (gh filters Mine on GitHub's side)
@@ -381,16 +424,15 @@ export class PrsTab {
   }
 
   belt(t, b) {
-    const seg = (label, n, color) => v_flex().flex_1().gap(4)
-      .child(div().h(4).rounded(2).bg(n ? color : "#ffffff14"))
-      .child(h_flex().gap(4).text_size(11).child(div().text_color(n ? t.muted : t.dim).child(label))
-        .child(div().text_color(n ? t.foreground : t.dim).child(String(n))));
-    return h_flex().flex_none().gap(4).px(2)
-      .child(seg("You", b.belt.you, YOU)).child(seg("Ready", b.belt.ready, NEON.done))
-      .child(seg("In review", b.belt.review, t.accent ?? "#96b2d7")).child(seg("Checks", b.belt.checks, NEON.working));
+    return h_flex().flex_none().gap(2)
+      .child(this.beltSeg(t, "You", b.belt.you, YOU, BELT.you))
+      .child(this.beltSeg(t, "Ready", b.belt.ready, NEON.done, BELT.ready))
+      .child(this.beltSeg(t, "In review", b.belt.review, t.accent ?? "#96b2d7", BELT.review))
+      .child(this.beltSeg(t, "Checks", b.belt.checks, NEON.working, BELT.checks));
   }
 
   toneColor(t, tone) {
+    if (tone?.startsWith("#")) return tone; // an Issues board status's own colour
     return { you: YOU, blocked: NEON.blocked, done: NEON.done, working: NEON.working, failed: NEON.blocked, review: t.accent ?? "#96b2d7" }[tone] ?? t.dim;
   }
 
@@ -425,6 +467,7 @@ export class PrsTab {
       .bg(g.tone === "blocked" ? "#1a1517" : t.surface)
       .when(g.tone === "failed", (el) => el.border_1().border_color(`${NEON.blocked}88`))
       .when(g.tone === "you", (el) => el.border_1().border_color(`${YOU}aa`))
+      .when(g.tone?.startsWith("#"), (el) => el.border_1().border_color(`${g.tone}99`))
       .cursor_pointer().hover((s) => s.bg(t.raised ?? "#2c2e31"))
       .tooltip(`${g.title}\n${r.repo.name} #${r.number}: ${r.title}\nclick: open on GitHub · right-click: copy link`)
       .on_click(() => r.url && exec("open", [r.url], { timeout: 5000 }).catch(() => null))
@@ -483,19 +526,19 @@ export class PrsTab {
     const errors = shown.map((r) => this.data.get(r.path)?.error).filter(Boolean);
     const list = [];
     const group = (g) => {
-      list.push(h_flex().flex_none().h(16).px(4).justify_between().text_size(11.5).text_color(g.tone === "dim" ? t.dim : this.toneColor(t, g.tone))
-        .child(g.title).child(String(g.rows.length)));
+      list.push(this.groupHead(t, g));
       for (const r of g.rows) list.push(this.card(t, g, r, w));
     };
-    b.groups.filter((g) => g.top).forEach(group); // green, red, review asked of you: always first
-    if (b.stacks.length) {
-      list.push(h_flex().flex_none().h(16).px(4).justify_between().text_size(11.5).text_color(t.muted)
-        .child("Stacks").child(String(b.stacks.length)));
-      for (const st of b.stacks) list.push(this.stack(t, st, w));
+    const { groups, stacks } = onlyOf(b, this.only);
+    groups.filter((g) => g.top).forEach(group); // green, red, review asked of you: always first
+    if (stacks.length) {
+      list.push(this.groupHead(t, { key: "stacks", title: "Stacks", rows: stacks }, t.muted));
+      for (const st of stacks) list.push(this.stack(t, st, w));
     }
-    b.groups.filter((g) => !g.top).forEach(group);
-    if (!b.groups.length && !b.stacks.length) {
-      const why = !this.loadedAt ? "loading…" : noSlug ? "not on GitHub" : errors.length ? errors[0] : "No open PRs";
+    groups.filter((g) => !g.top).forEach(group);
+    if (!groups.length && !stacks.length) {
+      const why = !this.loadedAt ? "loading…" : noSlug ? "not on GitHub" : errors.length ? errors[0]
+        : this.only ? `Nothing in ${this.only.title}` : "No open PRs";
       list.push(div().flex_none().py(18).text_center().text_size(12).text_color(t.dim).child(why));
     }
     const red = this.at === ALL ? this.redMains().map((r) => r.name) : [];
@@ -520,7 +563,8 @@ export class PrsTab {
           .text_color(mine === this.mine ? t.foreground : t.dim).when(mine === this.mine, (el) => el.font_medium())
           .when(mine, (el) => el.tooltip("Yours, assigned, mentioned, commented on,\nor review asked of you or your team"))
           .on_click((_e, cx) => this.setMine(mine, cx))
-          .child(label))))
+          .child(label)))
+        .children([this.onlyChip(t)].filter(Boolean)))
       .child(this.belt(t, b))
       .child(v_flex().id("pr-list").flex_1().min_h(0).gap(6).pb(8).overflow_y_scrollbar().children(list));
   }

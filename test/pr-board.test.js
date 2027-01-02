@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { GROUPS, boardArgs, buildBoard, groupOf, iconOf, prLine, stackName, summary } from "../lib/pr-board.js";
+import { BELT, GROUPS, boardArgs, buildBoard, groupOf, iconOf, onlyOf, prLine, stackName, summary } from "../lib/pr-board.js";
 
 const ok = [{ status: "COMPLETED", conclusion: "SUCCESS" }];
 const run = [{ status: "COMPLETED", conclusion: "SUCCESS" }, { status: "IN_PROGRESS", conclusion: null }];
@@ -150,4 +150,23 @@ test("groupOf: ready without an approval when no review is required or asked and
   assert.equal(groupOf(pr({ ...clean, reviewDecision: "REVIEW_REQUIRED" }), "me"), "in_review");
   assert.equal(groupOf(pr({ ...clean, mergeStateStatus: "BLOCKED" }), "me"), "in_review");
   assert.equal(groupOf(pr({ ...clean, mergeStateStatus: "UNKNOWN" }), "me"), "in_review");
+});
+
+test("onlyOf: each belt column shows the PRs it counts (stacked ones inside their stack); Stacks shows every stack", () => {
+  const on = (number, head, base, o = {}) => pr({ number, headRefName: head, baseRefName: base, ...o });
+  const b = buildBoard([
+    { repo: "A", pr: on(12, "feat/db", "main", { reviewDecision: "APPROVED" }) },
+    { repo: "A", pr: on(13, "feat/api", "feat/db", { statusCheckRollup: run }) },
+    { repo: "A", pr: on(20, "fix/typo", "main", { statusCheckRollup: bad }) },
+    { repo: "A", pr: on(5, "x", "main", { author: { login: "ann" }, reviewRequests: [{ login: "me" }] }) },
+    { repo: "A", pr: on(6, "y", "main", { reviewDecision: "CHANGES_REQUESTED" }) },
+  ], "me");
+  const shown = (keys) => {
+    const v = onlyOf(b, { keys });
+    return v.groups.flatMap((g) => g.rows).length + v.stacks.flatMap((st) => st.rows).filter((r) => keys.includes(r.group)).length;
+  };
+  for (const [col, keys] of Object.entries(BELT)) assert.equal(shown(keys), b.belt[col], col);
+  assert.equal(onlyOf(b, { keys: ["stacks"] }).stacks.length, 1);
+  assert.deepEqual(onlyOf(b, { keys: ["stacks"] }).groups, []);
+  assert.equal(onlyOf(b, null).groups, b.groups);
 });

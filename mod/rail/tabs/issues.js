@@ -1,5 +1,5 @@
 // The Issues tab of the rail, built like the PRs tab (tabs/prs.js: the same repo picker, ticked repos, Mine / All,
-// cards): the chosen repos' open issues grouped by your part in them (lib/issue-board.js), new ones with a red dot,
+// cards): the chosen repos' open issues grouped by board status in its colours (lib/issue-board.js), new ones red-dotted,
 // and what closed today. Read only, `gh` every minute; a click opens the issue on GitHub, a right-click copies its link.
 // What is new comes from side-tabs (shared "rail.issues.unread"): it keeps what you have seen, and counts on the tab.
 
@@ -7,9 +7,10 @@ import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { exec, setShared, shared } from "herdr";
 import { githubRepo } from "../lib/avatars.js";
-import { buildIssueBoard, closedRows, closedTodayArgs, issueArgs, summary } from "../lib/issue-board.js";
+import { BELT, buildIssueBoard, closedRows, closedTodayArgs, colorsArgs, colorsOf, issueArgs, summary } from "../lib/issue-board.js";
 import { NEON } from "../lib/deck.js";
-import { ALL, PrsTab, YOU, gh } from "./prs.js";
+import { onlyOf } from "../lib/pr-board.js";
+import { ALL, PrsTab, gh } from "./prs.js";
 
 export class IssuesTab extends PrsTab {
   constructor(view) {
@@ -46,6 +47,10 @@ export class IssuesTab extends PrsTab {
               d.issues = [];
             }
             d.closed = closedRows((await gh(closedTodayArgs(d.slug, mine))) ?? "[]");
+            if (!d.colors) { // the board's status colours, once a session (gh failed: asked again on the next load)
+              const c = await gh(colorsArgs(d.slug));
+              if (c !== null) d.colors = colorsOf(c);
+            }
           }
           if (gen !== this.gen) break; // switched meanwhile: drop it, the next load fetches the other filter
           this.data.set(r.path, d);
@@ -74,7 +79,8 @@ export class IssuesTab extends PrsTab {
       const d = this.data.get(r.path);
       return (d?.issues ?? []).map((issue) => ({ repo: r, slug: d.slug, issue }));
     });
-    return buildIssueBoard(items, this.me, this.mine, unread);
+    const colors = Object.assign({}, ...rs.map((r) => this.data.get(r.path)?.colors ?? {}).reverse()); // the first repo wins
+    return buildIssueBoard(items, this.me, this.mine, unread, Date.now(), colors);
   }
 
   board() {
@@ -83,17 +89,16 @@ export class IssuesTab extends PrsTab {
 
   menuCount(rs) {
     const b = this.boardOf(rs);
-    return b.open ? { you: b.belt.doing + b.belt.assigned, open: b.open } : null;
+    return b.open ? { you: b.belt.yours, open: b.open } : null;
   }
 
   belt(t, b) {
-    const seg = (label, n, color) => v_flex().flex_1().gap(4)
-      .child(div().h(4).rounded(2).bg(n ? color : "#ffffff14"))
-      .child(h_flex().gap(4).text_size(11).child(div().text_color(n ? t.muted : t.dim).child(label))
-        .child(div().text_color(n ? t.foreground : t.dim).child(String(n))));
-    return h_flex().flex_none().gap(4).px(2)
-      .child(seg("New", b.belt.fresh, NEON.blocked)).child(seg("Doing", b.belt.doing, NEON.working))
-      .child(seg("Yours", b.belt.assigned, YOU)).child(seg("Opened", b.belt.opened, t.accent ?? "#96b2d7"));
+    const tone = (keys) => b.groups.find((g) => keys.includes(g.key))?.tone ?? t.dim; // the board's colour
+    return h_flex().flex_none().gap(2)
+      .child(this.beltSeg(t, "New", b.belt.fresh, NEON.blocked, b.groups.map((g) => g.key), true))
+      .child(this.beltSeg(t, "Doing", b.belt.doing, tone(BELT.doing), BELT.doing))
+      .child(this.beltSeg(t, "To do", b.belt.todo, tone(BELT.todo), BELT.todo))
+      .child(this.beltSeg(t, "Testing", b.belt.test, tone(BELT.test), BELT.test));
   }
 
   // folded sidebar: the numbers only, in their group's colour, a dot on the new ones
@@ -115,13 +120,14 @@ export class IssuesTab extends PrsTab {
     const noSlug = shown.length === 1 && this.data.get(shown[0].path)?.slug === null;
     const errors = shown.map((r) => this.data.get(r.path)?.error).filter(Boolean);
     const list = [];
-    for (const g of b.groups) {
-      list.push(h_flex().flex_none().h(16).px(4).justify_between().text_size(11.5).text_color(g.tone === "dim" ? t.dim : this.toneColor(t, g.tone))
-        .child(g.title).child(String(g.rows.length)));
+    const { groups } = onlyOf(b, this.only);
+    for (const g of groups) {
+      list.push(this.groupHead(t, g));
       for (const r of g.rows) list.push(this.card(t, g, r, w));
     }
-    if (!b.groups.length) {
-      const why = !this.loadedAt ? "loading…" : noSlug ? "not on GitHub" : errors.length ? errors[0] : "No open issues";
+    if (!groups.length) {
+      const why = !this.loadedAt ? "loading…" : noSlug ? "not on GitHub" : errors.length ? errors[0]
+        : this.only ? `Nothing in ${this.only.title}` : "No open issues";
       list.push(div().flex_none().py(18).text_center().text_size(12).text_color(t.dim).child(why));
     }
     if (closed.length) {
@@ -140,7 +146,8 @@ export class IssuesTab extends PrsTab {
           .text_color(mine === this.mine ? t.foreground : t.dim).when(mine === this.mine, (el) => el.font_medium())
           .when(mine, (el) => el.tooltip("Opened by you, assigned to you,\nmentioning you or commented on"))
           .on_click((_e, cx) => this.setMine(mine, cx))
-          .child(label))))
+          .child(label)))
+        .children([this.onlyChip(t)].filter(Boolean)))
       .child(this.belt(t, b))
       .child(v_flex().id("issue-list").flex_1().min_h(0).gap(6).pb(8).overflow_y_scrollbar().children(list));
   }
