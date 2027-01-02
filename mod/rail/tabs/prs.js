@@ -10,7 +10,7 @@ import { gateRows, ghArgs, mergedRows } from "../lib/gates.js";
 import { configRepos, indexOfRepo, openRoots } from "../lib/open-repos.js";
 import { OFF_FILE, menuRepos, parseStore, rememberOpen, removeRepo, updateStore } from "../lib/known-repos.js";
 import { refreshGithub, storeIo } from "../lib/known-repos-io.js";
-import { GROUPS, boardArgs, buildBoard, mergedTodayArgs, summary } from "../lib/pr-board.js";
+import { BELT, GROUPS, boardArgs, buildBoard, mergedTodayArgs, onlyOf, summary } from "../lib/pr-board.js";
 import { NEON } from "../lib/deck.js";
 import { neonEdge } from "../lib/neon-view.js";
 
@@ -60,19 +60,11 @@ export class PrsTab {
     cx.notify();
   }
 
-  // the groups the list shows, as the filter leaves them (fresh: only the new rows of each)
-  shownGroups(groups) {
-    const o = this.only;
-    if (!o) return groups;
-    return groups.filter((g) => o.keys.includes(g.key))
-      .map((g) => (o.fresh ? { ...g, rows: g.rows.filter((r) => r.fresh) } : g)).filter((g) => g.rows.length);
-  }
-
-  // a group's header; a click shows only it
-  groupHead(t, g) {
+  // a group's header (or the Stacks block's); a click shows only it
+  groupHead(t, g, color = g.tone === "dim" ? t.dim : this.toneColor(t, g.tone)) {
     const on = this.only?.title === g.title;
     return h_flex().id(`group-${g.key}`).flex_none().h(16).px(4).rounded(4).justify_between().text_size(11.5).cursor_pointer()
-      .text_color(g.tone === "dim" ? t.dim : this.toneColor(t, g.tone)).hover((s) => s.bg(t.hover))
+      .text_color(color).hover((s) => s.bg(t.hover))
       .tooltip(on ? "Show every group" : `Show only ${g.title}`)
       .on_click((_e, cx) => this.pickOnly({ title: g.title, keys: [g.key] }, cx))
       .child(g.title).child(String(g.rows.length));
@@ -433,13 +425,14 @@ export class PrsTab {
 
   belt(t, b) {
     return h_flex().flex_none().gap(2)
-      .child(this.beltSeg(t, "You", b.belt.you, YOU, ["rev_me", "changes"]))
-      .child(this.beltSeg(t, "Ready", b.belt.ready, NEON.done, ["ready"]))
-      .child(this.beltSeg(t, "In review", b.belt.review, t.accent ?? "#96b2d7", ["in_review"]))
-      .child(this.beltSeg(t, "Checks", b.belt.checks, NEON.working, ["checks", "failing"]));
+      .child(this.beltSeg(t, "You", b.belt.you, YOU, BELT.you))
+      .child(this.beltSeg(t, "Ready", b.belt.ready, NEON.done, BELT.ready))
+      .child(this.beltSeg(t, "In review", b.belt.review, t.accent ?? "#96b2d7", BELT.review))
+      .child(this.beltSeg(t, "Checks", b.belt.checks, NEON.working, BELT.checks));
   }
 
   toneColor(t, tone) {
+    if (tone?.startsWith("#")) return tone; // an Issues board status's own colour
     return { you: YOU, blocked: NEON.blocked, done: NEON.done, working: NEON.working, failed: NEON.blocked, review: t.accent ?? "#96b2d7" }[tone] ?? t.dim;
   }
 
@@ -474,6 +467,7 @@ export class PrsTab {
       .bg(g.tone === "blocked" ? "#1a1517" : t.surface)
       .when(g.tone === "failed", (el) => el.border_1().border_color(`${NEON.blocked}88`))
       .when(g.tone === "you", (el) => el.border_1().border_color(`${YOU}aa`))
+      .when(g.tone?.startsWith("#"), (el) => el.border_1().border_color(`${g.tone}99`))
       .cursor_pointer().hover((s) => s.bg(t.raised ?? "#2c2e31"))
       .tooltip(`${g.title}\n${r.repo.name} #${r.number}: ${r.title}\nclick: open on GitHub · right-click: copy link`)
       .on_click(() => r.url && exec("open", [r.url], { timeout: 5000 }).catch(() => null))
@@ -535,13 +529,10 @@ export class PrsTab {
       list.push(this.groupHead(t, g));
       for (const r of g.rows) list.push(this.card(t, g, r, w));
     };
-    const groups = this.shownGroups(b.groups);
-    // filtered: a stack shows (whole, for its order) when one of its PRs is in the chosen groups
-    const stacks = this.only ? b.stacks.filter((st) => st.rows.some((r) => this.only.keys.includes(r.group))) : b.stacks;
+    const { groups, stacks } = onlyOf(b, this.only);
     groups.filter((g) => g.top).forEach(group); // green, red, review asked of you: always first
     if (stacks.length) {
-      list.push(h_flex().flex_none().h(16).px(4).justify_between().text_size(11.5).text_color(t.muted)
-        .child("Stacks").child(String(stacks.length)));
+      list.push(this.groupHead(t, { key: "stacks", title: "Stacks", rows: stacks }, t.muted));
       for (const st of stacks) list.push(this.stack(t, st, w));
     }
     groups.filter((g) => !g.top).forEach(group);

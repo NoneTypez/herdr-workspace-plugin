@@ -7,9 +7,10 @@ import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { exec, setShared, shared } from "herdr";
 import { githubRepo } from "../lib/avatars.js";
-import { GROUPS, buildIssueBoard, closedRows, closedTodayArgs, issueArgs, summary } from "../lib/issue-board.js";
+import { BELT, buildIssueBoard, closedRows, closedTodayArgs, colorsArgs, colorsOf, issueArgs, summary } from "../lib/issue-board.js";
 import { NEON } from "../lib/deck.js";
-import { ALL, PrsTab, YOU, gh } from "./prs.js";
+import { onlyOf } from "../lib/pr-board.js";
+import { ALL, PrsTab, gh } from "./prs.js";
 
 export class IssuesTab extends PrsTab {
   constructor(view) {
@@ -46,6 +47,10 @@ export class IssuesTab extends PrsTab {
               d.issues = [];
             }
             d.closed = closedRows((await gh(closedTodayArgs(d.slug, mine))) ?? "[]");
+            if (!d.colors) { // the board's status colours, once a session (gh failed: asked again on the next load)
+              const c = await gh(colorsArgs(d.slug));
+              if (c !== null) d.colors = colorsOf(c);
+            }
           }
           if (gen !== this.gen) break; // switched meanwhile: drop it, the next load fetches the other filter
           this.data.set(r.path, d);
@@ -74,7 +79,8 @@ export class IssuesTab extends PrsTab {
       const d = this.data.get(r.path);
       return (d?.issues ?? []).map((issue) => ({ repo: r, slug: d.slug, issue }));
     });
-    return buildIssueBoard(items, this.me, this.mine, unread);
+    const colors = Object.assign({}, ...rs.map((r) => this.data.get(r.path)?.colors ?? {}).reverse()); // the first repo wins
+    return buildIssueBoard(items, this.me, this.mine, unread, Date.now(), colors);
   }
 
   board() {
@@ -83,15 +89,16 @@ export class IssuesTab extends PrsTab {
 
   menuCount(rs) {
     const b = this.boardOf(rs);
-    return b.open ? { you: b.belt.doing + b.belt.assigned, open: b.open } : null;
+    return b.open ? { you: b.belt.yours, open: b.open } : null;
   }
 
   belt(t, b) {
+    const tone = (keys) => b.groups.find((g) => keys.includes(g.key))?.tone ?? t.dim; // the board's colour
     return h_flex().flex_none().gap(2)
-      .child(this.beltSeg(t, "New", b.belt.fresh, NEON.blocked, GROUPS.map((g) => g.key), true))
-      .child(this.beltSeg(t, "Doing", b.belt.doing, NEON.working, ["doing"]))
-      .child(this.beltSeg(t, "Yours", b.belt.assigned, YOU, ["assigned"]))
-      .child(this.beltSeg(t, "Opened", b.belt.opened, t.accent ?? "#96b2d7", ["opened"]));
+      .child(this.beltSeg(t, "New", b.belt.fresh, NEON.blocked, b.groups.map((g) => g.key), true))
+      .child(this.beltSeg(t, "Doing", b.belt.doing, tone(BELT.doing), BELT.doing))
+      .child(this.beltSeg(t, "To do", b.belt.todo, tone(BELT.todo), BELT.todo))
+      .child(this.beltSeg(t, "Testing", b.belt.test, tone(BELT.test), BELT.test));
   }
 
   // folded sidebar: the numbers only, in their group's colour, a dot on the new ones
@@ -113,7 +120,7 @@ export class IssuesTab extends PrsTab {
     const noSlug = shown.length === 1 && this.data.get(shown[0].path)?.slug === null;
     const errors = shown.map((r) => this.data.get(r.path)?.error).filter(Boolean);
     const list = [];
-    const groups = this.shownGroups(b.groups);
+    const { groups } = onlyOf(b, this.only);
     for (const g of groups) {
       list.push(this.groupHead(t, g));
       for (const r of g.rows) list.push(this.card(t, g, r, w));

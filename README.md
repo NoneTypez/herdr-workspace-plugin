@@ -32,7 +32,8 @@ always one glance away.
   Also the last CI runs on `main`, what merged today, and a ↻ button to refresh now. It polls `gh` once a
   minute; a click opens the PR on GitHub.
 - **Issues**: the open issues of the same ticked repos that concern you (Mine) or all of them (All issues):
-  in progress and assigned to you, assigned to you, opened by you, mentioning you; what closed today.
+  grouped by their board status (In progress, To do, No status, Ready for test, Done), each in the board's own
+  colour; a card says your part in it (yours, the assignees of one you opened, or its author); what closed today.
   A red number on the tab's icon counts the issues new to you; leaving the tab marks them read.
   Right-click copies an issue's link (a PR's too, in the PRs tab).
 - In both tabs a click on a column of the bar above the list, or on a group's title, shows only that group;

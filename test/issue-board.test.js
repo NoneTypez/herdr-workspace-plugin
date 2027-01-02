@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildIssueBoard, closedRows, groupOf, issueArgs, issueLine, keyOf, markRead, summary, unreadArgs, unreadOf } from "../lib/issue-board.js";
+import { BELT, buildIssueBoard, closedRows, colorsArgs, colorsOf, groupOf, issueArgs, issueLine, keyOf, markRead, summary, unreadArgs, unreadOf } from "../lib/issue-board.js";
+import { onlyOf } from "../lib/pr-board.js";
 
 const NOW = Date.parse("2026-12-14T12:00:00Z");
 const issue = (over = {}) => ({ number: 1, title: "t", url: "u", author: { login: "bob" }, assignees: [], milestone: null,
@@ -13,37 +14,52 @@ test("issueArgs: Mine asks GitHub for involves:@me, All for every open issue, ne
   assert.deepEqual(unreadArgs(["o/a", "o/b"]).slice(-4), ["--repo", "o/a", "--repo", "o/b"]);
 });
 
-test("groupOf: assigned in progress, assigned, opened by you, the rest mentions you (Mine) or others (All)", () => {
-  const doing = issue({ ...mine, projectItems: [{ status: { name: "" } }, { status: { name: "In Progress" } }] });
-  assert.equal(groupOf(doing, "me"), "doing");
-  assert.equal(groupOf(issue({ ...mine, projectItems: [{ status: { name: "To Do" } }] }), "me"), "assigned");
+test("groupOf: your part: assigned, opened by you, the rest mentions you (Mine) or others (All)", () => {
   assert.equal(groupOf(issue({ ...mine, author: { login: "me" } }), "me"), "assigned");
   assert.equal(groupOf(issue({ author: { login: "me" } }), "me"), "opened");
   assert.equal(groupOf(issue(), "me"), "mentioned");
   assert.equal(groupOf(issue(), "me", false), "others");
 });
 
-test("issueLine: status and milestone for yours, assignees for opened, author otherwise", () => {
-  const m = { milestone: { title: "v2.0" }, projectItems: [{ status: { name: "To Do" } }] };
-  assert.equal(issueLine(issue({ ...mine, ...m }), "assigned", NOW), "To Do · v2.0 · 2h");
-  assert.equal(issueLine(issue({ ...mine, ...m }), "doing", NOW), "v2.0 · 2h");
+test("issueLine: yours and the milestone, assignees for opened, author otherwise", () => {
+  assert.equal(issueLine(issue({ ...mine, milestone: { title: "v2.0" } }), "assigned", NOW), "yours · v2.0 · 2h");
   assert.equal(issueLine(issue(), "opened", NOW), "no assignee · 2h");
   assert.equal(issueLine(issue({ assignees: [{ login: "a" }, { login: "b" }, { login: "c" }] }), "opened", NOW), "@a @b · 2h");
   assert.equal(issueLine(issue(), "mentioned", NOW), "@bob · 2h");
 });
 
-test("buildIssueBoard: groups in order, newest first, new ones marked and counted", () => {
+const st = (name) => ({ projectItems: [{ status: { name: "" } }, { status: { name } }] });
+
+test("buildIssueBoard: groups by board status in the owner's order, the board's colours, newest first", () => {
   const items = [
-    { repo: "R", slug: "o/r", issue: issue({ number: 1 }) },
-    { repo: "R", slug: "o/r", issue: issue({ number: 2, ...mine, updatedAt: "2026-12-14T09:00:00Z" }) },
-    { repo: "R", slug: "o/r", issue: issue({ number: 3, ...mine, updatedAt: "2026-12-14T11:00:00Z" }) },
+    { repo: "R", slug: "o/r", issue: issue({ number: 1, ...st("Done") }) },
+    { repo: "R", slug: "o/r", issue: issue({ number: 2, ...mine, ...st("To Do"), updatedAt: "2026-12-14T09:00:00Z" }) },
+    { repo: "R", slug: "o/r", issue: issue({ number: 3, ...mine, ...st("To do"), updatedAt: "2026-12-14T11:00:00Z" }) },
+    { repo: "R", slug: "o/r", issue: issue({ number: 4 }) },
+    { repo: "R", slug: "o/r", issue: issue({ number: 5, ...st("Ready for Test") }) },
+    { repo: "R", slug: "o/r", issue: issue({ number: 6, ...mine, ...st("In Progress") }) },
+    { repo: "R", slug: "o/r", issue: issue({ number: 7, ...st("Backlog") }) },
   ];
-  const b = buildIssueBoard(items, "me", true, new Set(["o/r#1"]), NOW);
-  assert.deepEqual(b.groups.map((g) => [g.key, g.rows.map((r) => r.number)]), [["assigned", [3, 2]], ["mentioned", [1]]]);
-  assert.equal(b.groups[1].rows[0].fresh, true);
-  assert.equal(b.belt.fresh, 1);
-  assert.equal(summary(b), "3 open · 2 yours");
+  const b = buildIssueBoard(items, "me", true, new Set(["o/r#4"]), NOW, { "to-do": "#3fb950" });
+  assert.deepEqual(b.groups.map((g) => [g.key, g.rows.map((r) => r.number)]),
+    [["in-progress", [6]], ["to-do", [3, 2]], ["backlog", [7]], ["none", [4]], ["ready-for-test", [5]], ["done", [1]]]);
+  assert.deepEqual(b.groups.map((g) => g.title).slice(0, 4), ["In Progress", "To do", "Backlog", "No status"]);
+  assert.equal(b.groups[1].tone, "#3fb950");
+  assert.equal(b.groups[0].tone, "#9198a1"); // no colour known: grey
+  assert.equal(b.groups[3].rows[0].fresh, true);
+  assert.deepEqual(b.belt, { doing: 1, todo: 2, test: 1, yours: 3, fresh: 1 });
+  assert.equal(summary(b), "7 open · 3 yours");
   assert.equal(summary(buildIssueBoard([], "me")), "no open issues");
+});
+
+test("colorsOf: each status's colour from the repo's boards, the first board wins; bad output: none", () => {
+  const out = JSON.stringify({ data: { repository: { projectsV2: { nodes: [
+    { field: { options: [{ name: "To Do", color: "GREEN" }, { name: "In progress", color: "YELLOW" }] } },
+    { field: { options: [{ name: "To do", color: "BLUE" }, { name: "Odd", color: "NEW" }] } }, { field: null },
+  ] } } } });
+  assert.deepEqual(colorsOf(out), { "to-do": "#3fb950", "in-progress": "#d29922", odd: "#9198a1" });
+  assert.deepEqual(colorsOf("x"), {});
+  assert.deepEqual(colorsArgs("o/r").slice(0, 6), ["api", "graphql", "-F", "owner=o", "-F", "name=r"]);
 });
 
 test("closedRows: only today's", () => {
@@ -67,4 +83,13 @@ test("keys are lower case, so a clone's origin in another case still matches gh 
   assert.equal(keyOf("Org/Repo", 5), "org/repo#5");
   const seen = { repos: ["Org/Repo"], keys: ["Org/Repo#1"] };
   assert.deepEqual(unreadOf(seen, [keyOf("Org/Repo", 1), keyOf("org/repo", 2)], ["org/REPO"]).unread, ["org/repo#2"]);
+});
+
+test("onlyOf on the Issues board: each belt column shows the issues it counts; New only the new ones", () => {
+  const items = [1, 2, 3, 4].map((n, k) => ({ repo: "A", slug: "o/a",
+    issue: issue({ number: n, ...st(["In Progress", "To Do", "Ready for Test", ""][k]) }) }));
+  const b = buildIssueBoard(items, "me", true, new Set([keyOf("o/a", 2), keyOf("o/a", 4)]));
+  for (const [col, keys] of Object.entries(BELT)) assert.equal(onlyOf(b, { keys }).groups.flatMap((g) => g.rows).length, b.belt[col], col);
+  const fresh = onlyOf(b, { keys: b.groups.map((g) => g.key), fresh: true }).groups.flatMap((g) => g.rows.map((r) => r.number));
+  assert.deepEqual(fresh.sort(), [2, 4]);
 });
