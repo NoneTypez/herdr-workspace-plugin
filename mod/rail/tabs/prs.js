@@ -21,6 +21,7 @@ const ALL = -1;
 const CARD_H = 42;
 const STACK_PAD = 6; // a stack block's padding and the gap between its cards
 const RAIL_W = 16; // the rail beside a stack's cards: a line with one node per PR
+const COPIED_MS = 1400; // how long a card or a stack says its links were copied
 const SPIN = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]; // as the rail's subagent spinner (main.js)
 const SPIN_MS = 90;
 const OCTICONS = "mods/rail/octicons/"; // GitHub's Octicons (MIT, octicons/LICENSE), tinted by text_color
@@ -371,6 +372,20 @@ export class PrsTab {
     return { you: YOU, blocked: NEON.blocked, done: NEON.done, working: NEON.working, failed: NEON.blocked, review: t.accent ?? "#96b2d7" }[tone] ?? t.dim;
   }
 
+  // Right-click: the PR's link (a stack: every link, bottom first, one per line) to the clipboard; it says so a moment.
+  copy(id, links, cx) {
+    if (!links.length) return;
+    cx.write_to_clipboard(links.join("\n"));
+    this.copied = id;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      await cx.sleep(COPIED_MS);
+      if (this.copied !== id) return;
+      this.copied = null;
+      cx.notify();
+    });
+  }
+
   card(t, g, r, w) {
     const id = `pr-${r.repo.name}-${r.number}`;
     const color = this.toneColor(t, g.tone);
@@ -379,7 +394,7 @@ export class PrsTab {
         .child(svg(`${OCTICONS}${r.icon}.svg`).id(`${id}-icon`).size(14).flex_none().text_color(g.tone === "dim" ? t.muted : color))
         .when(this.at === ALL, (el) => el.child(div().flex_none().text_color(t.muted).child(r.repo.name)))
         .child(div().flex_none().font_semibold().text_color(t.foreground).child(`#${r.number}`))
-        .child(div().flex_1().min_w(0).truncate().text_right().text_size(11.5).text_color(g.tone === "dim" ? t.muted : color).child(r.line)))
+        .child(div().flex_1().min_w(0).truncate().text_right().text_size(11.5).text_color(g.tone === "dim" ? t.muted : color).child(this.copied === id ? "link copied" : r.line)))
       .child(div().h(17).line_height("17px").min_w(0).truncate().text_size(12).text_color(t.foreground).child(r.title));
     const status = { blocked: "blocked", done: "done", working: "working" }[g.tone] ?? null;
     const edge = status ? neonEdge(status, id, w, CARD_H, 8, this.view.still, { deck: DECK, content, gait: this.view.gait(id) }) : null;
@@ -388,8 +403,12 @@ export class PrsTab {
       .when(g.tone === "failed", (el) => el.border_1().border_color(`${NEON.blocked}88`))
       .when(g.tone === "you", (el) => el.border_1().border_color(`${YOU}aa`))
       .cursor_pointer().hover((s) => s.bg(t.raised ?? "#2c2e31"))
-      .tooltip(`${g.title}\n${r.repo.name} #${r.number}: ${r.title}\nclick: open on GitHub`)
+      .tooltip(`${g.title}\n${r.repo.name} #${r.number}: ${r.title}\nclick: open on GitHub · right-click: copy link`)
       .on_click(() => r.url && exec("open", [r.url], { timeout: 5000 }).catch(() => null))
+      .on_mouse_down("right", (_e, cx) => {
+        cx.stop_propagation(); // a card in a stack copies its own link, not the stack's
+        this.copy(id, [r.url].filter(Boolean), cx);
+      })
       .child(edge ?? div().absolute().left(1).top(1).child(content));
   }
 
@@ -402,8 +421,9 @@ export class PrsTab {
       .when(this.at === ALL, (el) => el.child(div().flex_none().text_color(t.muted).child(st.repo.name)))
       .child(div().flex_1().min_w(0).truncate().font_semibold().text_color(t.foreground).child(st.name))
       .when(you > 0, (el) => el.child(div().flex_none().text_size(11).text_color(YOU).child(`◆${you}`)))
-      .child(div().flex_none().text_size(11).text_color(t.dim).child(`${st.rows.length} PRs`))
-      .tooltip(`Stack ${st.name}: ${st.rows.length} PRs, each based on the one above it, the first on ${st.base}\nmerge them in this order`);
+      .child(div().flex_none().text_size(11).text_color(t.dim)
+        .child(this.copied === `stack-${st.id}` ? `${st.rows.length} links copied` : `${st.rows.length} PRs`))
+      .tooltip(`Stack ${st.name}: ${st.rows.length} PRs, each based on the one above it, the first on ${st.base}\nmerge them in this order\nright-click: copy all links`);
     const n = st.rows.length;
     const line = "#ffffff1c";
     const mid = CARD_H / 2;
@@ -426,6 +446,7 @@ export class PrsTab {
     });
     return v_flex().id(`stack-${st.id}`).flex_none().w(w).p(STACK_PAD).gap(STACK_PAD).rounded(10)
       .bg("#ffffff05").border_1().border_color("#ffffff12")
+      .on_mouse_down("right", (_e, cx) => this.copy(`stack-${st.id}`, st.rows.map((r) => r.url).filter(Boolean), cx))
       .child(head).child(trunk).children(rows);
   }
 
