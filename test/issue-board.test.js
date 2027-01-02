@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { BELT, buildIssueBoard, closedRows, colorsArgs, colorsOf, groupOf, issueArgs, issueLine, keyOf, markRead, summary, unreadArgs, unreadOf } from "../lib/issue-board.js";
+import { BELT, buildIssueBoard, closedRows, colorsArgs, colorsOf, groupOf, issueArgs, issueLine, keyOf, markRead, statusKey, summary, unreadArgs, unreadOf } from "../lib/issue-board.js";
 import { onlyOf } from "../lib/pr-board.js";
 
 const NOW = Date.parse("2026-12-14T12:00:00Z");
@@ -40,10 +40,11 @@ test("buildIssueBoard: groups by board status in the owner's order, the board's 
     { repo: "R", slug: "o/r", issue: issue({ number: 6, ...mine, ...st("In Progress") }) },
     { repo: "R", slug: "o/r", issue: issue({ number: 7, ...st("Backlog") }) },
   ];
-  const b = buildIssueBoard(items, "me", true, new Set(["o/r#4"]), NOW, { "to-do": "#3fb950" });
+  const b = buildIssueBoard(items, "me", true, new Set(["o/r#4"]), NOW, { "todo": "#3fb950" });
   assert.deepEqual(b.groups.map((g) => [g.key, g.rows.map((r) => r.number)]),
-    [["in-progress", [6]], ["to-do", [3, 2]], ["backlog", [7]], ["none", [4]], ["ready-for-test", [5]], ["done", [1]]]);
-  assert.deepEqual(b.groups.map((g) => g.title).slice(0, 4), ["In Progress", "To do", "Backlog", "No status"]);
+    [["inprogress", [6]], ["todo", [3, 2]], ["backlog", [7]], ["none", [4]], ["readyfortest", [5]], ["done", [1]]]);
+  assert.deepEqual(b.groups.map((g) => g.title).slice(0, 4), ["In Progress", "To Do", "Backlog", "No status"]); // one spelling
+  assert.equal(statusKey("Todo"), statusKey("To do")); // GitHub's own template says "Todo"
   assert.equal(b.groups[1].tone, "#3fb950");
   assert.equal(b.groups[0].tone, "#9198a1"); // no colour known: grey
   assert.equal(b.groups[3].rows[0].fresh, true);
@@ -57,7 +58,7 @@ test("colorsOf: each status's colour from the repo's boards, the first board win
     { field: { options: [{ name: "To Do", color: "GREEN" }, { name: "In progress", color: "YELLOW" }] } },
     { field: { options: [{ name: "To do", color: "BLUE" }, { name: "Odd", color: "NEW" }] } }, { field: null },
   ] } } } });
-  assert.deepEqual(colorsOf(out), { "to-do": "#3fb950", "in-progress": "#d29922", odd: "#9198a1" });
+  assert.deepEqual(colorsOf(out), { "todo": "#3fb950", "inprogress": "#d29922", odd: "#9198a1" });
   assert.deepEqual(colorsOf("x"), {});
   assert.deepEqual(colorsArgs("o/r").slice(0, 6), ["api", "graphql", "-F", "owner=o", "-F", "name=r"]);
 });
@@ -92,4 +93,6 @@ test("onlyOf on the Issues board: each belt column shows the issues it counts; N
   for (const [col, keys] of Object.entries(BELT)) assert.equal(onlyOf(b, { keys }).groups.flatMap((g) => g.rows).length, b.belt[col], col);
   const fresh = onlyOf(b, { keys: b.groups.map((g) => g.key), fresh: true }).groups.flatMap((g) => g.rows.map((r) => r.number));
   assert.deepEqual(fresh.sort(), [2, 4]);
+  // New clicked before a group existed still shows that group's new ones
+  assert.deepEqual(onlyOf(b, { keys: [], fresh: true }).groups.flatMap((g) => g.rows.map((r) => r.number)).sort(), [2, 4]);
 });

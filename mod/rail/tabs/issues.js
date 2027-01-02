@@ -1,5 +1,5 @@
 // The Issues tab of the rail, built like the PRs tab (tabs/prs.js: the same repo picker, ticked repos, Mine / All,
-// cards): the chosen repos' open issues grouped by your part in them (lib/issue-board.js), new ones with a red dot,
+// cards): the chosen repos' open issues grouped by board status in its colours (lib/issue-board.js), new ones red-dotted,
 // and what closed today. Read only, `gh` every minute; a click opens the issue on GitHub, a right-click copies its link.
 // What is new comes from side-tabs (shared "rail.issues.unread"): it keeps what you have seen, and counts on the tab.
 
