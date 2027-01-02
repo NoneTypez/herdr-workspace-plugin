@@ -7,7 +7,7 @@ import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { exec, setShared, shared } from "herdr";
 import { githubRepo } from "../lib/avatars.js";
-import { buildIssueBoard, closedRows, closedTodayArgs, issueArgs, summary } from "../lib/issue-board.js";
+import { GROUPS, buildIssueBoard, closedRows, closedTodayArgs, issueArgs, summary } from "../lib/issue-board.js";
 import { NEON } from "../lib/deck.js";
 import { ALL, PrsTab, YOU, gh } from "./prs.js";
 
@@ -87,13 +87,11 @@ export class IssuesTab extends PrsTab {
   }
 
   belt(t, b) {
-    const seg = (label, n, color) => v_flex().flex_1().gap(4)
-      .child(div().h(4).rounded(2).bg(n ? color : "#ffffff14"))
-      .child(h_flex().gap(4).text_size(11).child(div().text_color(n ? t.muted : t.dim).child(label))
-        .child(div().text_color(n ? t.foreground : t.dim).child(String(n))));
-    return h_flex().flex_none().gap(4).px(2)
-      .child(seg("New", b.belt.fresh, NEON.blocked)).child(seg("Doing", b.belt.doing, NEON.working))
-      .child(seg("Yours", b.belt.assigned, YOU)).child(seg("Opened", b.belt.opened, t.accent ?? "#96b2d7"));
+    return h_flex().flex_none().gap(2)
+      .child(this.beltSeg(t, "New", b.belt.fresh, NEON.blocked, GROUPS.map((g) => g.key), true))
+      .child(this.beltSeg(t, "Doing", b.belt.doing, NEON.working, ["doing"]))
+      .child(this.beltSeg(t, "Yours", b.belt.assigned, YOU, ["assigned"]))
+      .child(this.beltSeg(t, "Opened", b.belt.opened, t.accent ?? "#96b2d7", ["opened"]));
   }
 
   // folded sidebar: the numbers only, in their group's colour, a dot on the new ones
@@ -115,13 +113,14 @@ export class IssuesTab extends PrsTab {
     const noSlug = shown.length === 1 && this.data.get(shown[0].path)?.slug === null;
     const errors = shown.map((r) => this.data.get(r.path)?.error).filter(Boolean);
     const list = [];
-    for (const g of b.groups) {
-      list.push(h_flex().flex_none().h(16).px(4).justify_between().text_size(11.5).text_color(g.tone === "dim" ? t.dim : this.toneColor(t, g.tone))
-        .child(g.title).child(String(g.rows.length)));
+    const groups = this.shownGroups(b.groups);
+    for (const g of groups) {
+      list.push(this.groupHead(t, g));
       for (const r of g.rows) list.push(this.card(t, g, r, w));
     }
-    if (!b.groups.length) {
-      const why = !this.loadedAt ? "loading…" : noSlug ? "not on GitHub" : errors.length ? errors[0] : "No open issues";
+    if (!groups.length) {
+      const why = !this.loadedAt ? "loading…" : noSlug ? "not on GitHub" : errors.length ? errors[0]
+        : this.only ? `Nothing in ${this.only.title}` : "No open issues";
       list.push(div().flex_none().py(18).text_center().text_size(12).text_color(t.dim).child(why));
     }
     if (closed.length) {
@@ -140,7 +139,8 @@ export class IssuesTab extends PrsTab {
           .text_color(mine === this.mine ? t.foreground : t.dim).when(mine === this.mine, (el) => el.font_medium())
           .when(mine, (el) => el.tooltip("Opened by you, assigned to you,\nmentioning you or commented on"))
           .on_click((_e, cx) => this.setMine(mine, cx))
-          .child(label))))
+          .child(label)))
+        .children([this.onlyChip(t)].filter(Boolean)))
       .child(this.belt(t, b))
       .child(v_flex().id("issue-list").flex_1().min_h(0).gap(6).pb(8).overflow_y_scrollbar().children(list));
   }

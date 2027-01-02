@@ -35,6 +35,8 @@ always one glance away.
   in progress and assigned to you, assigned to you, opened by you, mentioning you; what closed today.
   A red number on the tab's icon counts the issues new to you; leaving the tab marks them read.
   Right-click copies an issue's link (a PR's too, in the PRs tab).
+- In both tabs a click on a column of the bar above the list, or on a group's title, shows only that group;
+  the same click again, or × on the "only …" chip, shows them all.
 
 **Sidebar blocks**
 
