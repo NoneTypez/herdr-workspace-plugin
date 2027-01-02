@@ -26,18 +26,19 @@ test("sidebar: search, tabs, stack, pulse, limits, mcp, footer — 300 px", () =
   assert.equal(findNode(work, "limits").size.px, 54);
 });
 
-test("the stack holds Обзор, Git, PRs and (hidden, no tab) Herdr's Spaces lists; Обзор first", () => {
+test("the stack holds Обзор, Git, PRs, Issues and (hidden, no tab) Herdr's Spaces lists; Обзор first", () => {
   const work = toWorkLayout(main);
   const stack = findNode(work, STACK_ID);
   assert.equal(stack.type, "stack");
   assert.equal(stack.active, "overview");
-  assert.deepEqual(stack.children.map((c) => c.id), ["overview", "git", "gates", "sidebar-lists"]);
-  assert.deepEqual(SIDE_TABS.map((t) => t.child), ["overview", "git", "gates"]);
+  assert.deepEqual(stack.children.map((c) => c.id), ["overview", "git", "gates", "issues", "sidebar-lists"]);
+  assert.deepEqual(SIDE_TABS.map((t) => t.child), ["overview", "git", "gates", "issues"]);
   assert.equal(findNode(work, "space-deck"), null);
-  assert.deepEqual(SIDE_TABS.map((t) => t.label), ["Overview", "Git", "PRs"]);
+  assert.deepEqual(SIDE_TABS.map((t) => t.label), ["Overview", "Git", "PRs", "Issues"]);
   assert.deepEqual(findNode(work, "overview").content, { mod: "rail", props: { view: "overview" } });
   assert.deepEqual(findNode(work, "git").content, { mod: "rail", props: { view: "git" } });
   assert.deepEqual(findNode(work, "gates").content, { mod: "rail", props: { view: "gates" } });
+  assert.deepEqual(findNode(work, "issues").content, { mod: "rail", props: { view: "issues" } });
   // Herdr's lists stay as they are, except that Spaces is drawn by our patched copy of sheet-side.
   const lists = structuredClone(findNode(main, "sidebar-lists"));
   findNode(lists, "spaces").content.mod = "sheet-side-plus";

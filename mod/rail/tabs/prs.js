@@ -8,7 +8,7 @@ import { checking, exec, focused, home, panes, readTextFile, setShared, writeTex
 import { githubRepo } from "../lib/avatars.js";
 import { gateRows, ghArgs, mergedRows } from "../lib/gates.js";
 import { configRepos, indexOfRepo, openRoots } from "../lib/open-repos.js";
-import { menuRepos, parseStore, rememberOpen, removeRepo, updateStore } from "../lib/known-repos.js";
+import { OFF_FILE, menuRepos, parseStore, rememberOpen, removeRepo, updateStore } from "../lib/known-repos.js";
 import { refreshGithub, storeIo } from "../lib/known-repos-io.js";
 import { GROUPS, boardArgs, buildBoard, mergedTodayArgs, summary } from "../lib/pr-board.js";
 import { NEON } from "../lib/deck.js";
@@ -17,18 +17,17 @@ import { neonEdge } from "../lib/neon-view.js";
 const EVERY_MS = 60000;
 const GITHUB_CHECK_MS = 5 * 60000; // is the 30-min GitHub refresh due? (lib/known-repos.js)
 const DECK = "mods/rail/deck/";
-const ALL = -1;
-const CARD_H = 42;
+export const ALL = -1;
+export const CARD_H = 42;
 const STACK_PAD = 6; // a stack block's padding and the gap between its cards
 const RAIL_W = 16; // the rail beside a stack's cards: a line with one node per PR
 const COPIED_MS = 1400; // how long a card or a stack says its links were copied
 const SPIN = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]; // as the rail's subagent spinner (main.js)
 const SPIN_MS = 90;
-const OCTICONS = "mods/rail/octicons/"; // GitHub's Octicons (MIT, octicons/LICENSE), tinted by text_color
-const OFF_FILE = ".cache/herdr-workspace/prs-unchecked.json"; // folders unticked for All repos (a new repo comes ticked)
-const YOU = "#b48cff"; // review asked of you: violet, apart from red (changes asked), green (ready), blue (waiting)
+export const OCTICONS = "mods/rail/octicons/"; // GitHub's Octicons (MIT, octicons/LICENSE), tinted by text_color
+export const YOU = "#b48cff"; // review asked of you: violet, apart from red (changes asked), green (ready), blue (waiting)
 
-async function gh(args) {
+export async function gh(args) {
   for (const bin of ["gh", "/opt/homebrew/bin/gh", "/usr/local/bin/gh"]) {
     try {
       const r = await exec(bin, args, { timeout: 20000 });
@@ -39,7 +38,7 @@ async function gh(args) {
 }
 
 export class PrsTab {
-  constructor(view) {
+  constructor(view, allKey = "rail.prs.all") {
     this.view = view; // the Rail view: cfg, projectMark, still, gait, width
     this.repos = [];
     this.at = 0;
@@ -49,7 +48,8 @@ export class PrsTab {
     this.loadedAt = 0;
     this.off = new Set(); // repo folders left out of All repos
     this.offText = null; // the file as last read or written (writeTextFile's expected)
-    this.mine = localStorage.getItem("rail.prs.all") !== "1"; // Mine by default: PRs of others are noise
+    this.allKey = allKey; // localStorage: "1" when All is chosen (the Issues tab keeps its own)
+    this.mine = localStorage.getItem(allKey) !== "1"; // Mine by default: PRs of others are noise
     this.gen = 0; // + 1 on each Mine / All switch
   }
 
@@ -58,14 +58,15 @@ export class PrsTab {
     if (mine === this.mine) return;
     this.mine = mine;
     this.gen += 1; // a load started before this switch drops what it fetched
-    localStorage.setItem("rail.prs.all", mine ? "0" : "1");
+    localStorage.setItem(this.allKey, mine ? "0" : "1");
     for (const d of this.data.values()) d.prs = d.merged = undefined;
     this.loadedAt = 0;
     this.load(cx);
     cx.notify();
   }
 
-  start(cfg, cx) {
+  // OFF_FILE as it is on disk now (the other tab, PRs or Issues, may have changed it), then the lists
+  readOff(cx) {
     cx.spawn(async (cx) => {
       this.offText = await readTextFile(`${home()}/${OFF_FILE}`).catch(() => null);
       try {
@@ -74,10 +75,14 @@ export class PrsTab {
       if (this.at === ALL) this.load(cx);
       cx.notify();
     });
+  }
+
+  start(cfg, cx) {
+    this.readOff(cx);
     this.cfgRepos = configRepos(cfg);
     this.repos = this.cfgRepos;
     this.discover(cx, true);
-    cx.timer.every(EVERY_MS, (cx) => this.load(cx));
+    cx.timer.every(EVERY_MS, (cx) => (this.at === ALL ? this.readOff(cx) : this.load(cx)));
     this.github(cx);
     cx.timer.every(GITHUB_CHECK_MS, (cx) => this.github(cx));
   }
@@ -88,16 +93,25 @@ export class PrsTab {
   }
 
   // the box before a repo in the menu: in or out of All repos, kept in OFF_FILE
+  // (the PRs and Issues tabs share the file: each keeps its own copy of it)
   toggle(x, cx) {
-    if (this.off.has(x.path)) this.off.delete(x.path);
-    else this.off.add(x.path);
-    const text = JSON.stringify([...this.off]);
+    const out = !this.off.has(x.path);
+    const flip = (set) => (out ? set.add(x.path) : set.delete(x.path), set);
+    flip(this.off);
     if (!checking()) {
       const path = `${home()}/${OFF_FILE}`;
-      const write = () => writeTextFile(path, text, this.offText).then(() => { this.offText = text; });
-      write().catch(async () => { // changed on disk since read: take what is there as expected, write once more
+      const write = (set) => {
+        const text = JSON.stringify([...set]);
+        return writeTextFile(path, text, this.offText).then(() => { this.offText = text; });
+      };
+      write(this.off).catch(async () => { // the other tab wrote it since: flip this repo in what is there now
         this.offText = await readTextFile(path).catch(() => null);
-        await write();
+        let set = new Set();
+        try {
+          set = new Set(JSON.parse(this.offText ?? "[]"));
+        } catch {}
+        this.off = flip(set);
+        await write(this.off);
       }).catch(() => null);
     }
     if (this.at === ALL) this.load(cx);
@@ -186,8 +200,9 @@ export class PrsTab {
 
   // The shown repo, or every repo for All: its slug (origin on GitHub), open PRs, today's merges, main's last runs.
   load(cx) {
-    if (this.loading) return;
+    if (this.loading) return void (this.again = true); // asked while loading (a tick, a pick): load once more after
     this.loading = true;
+    this.again = false;
     const mine = this.mine;
     const gen = this.gen;
     const want = this.at === ALL ? this.ticked() : [this.repo()].filter(Boolean);
@@ -221,7 +236,7 @@ export class PrsTab {
         setShared("rail.prboard", { ts: this.loadedAt, note: summary(this.board()) });
       } finally {
         this.loading = false;
-        if (gen !== this.gen) this.load(cx); // switched while loading: these lists were for the other filter
+        if (gen !== this.gen || this.again) this.load(cx); // switched while loading, or asked meanwhile: its repo list is old
       }
       cx.notify();
     });
@@ -289,16 +304,15 @@ export class PrsTab {
       .on_click((_e, cx) => {
         if (!this.menu && Date.now() - (this.menuClosedAt ?? 0) < 400) return; // the press that closed it
         this.menu = !this.menu;
-        if (this.menu) this.discover(cx);
+        if (this.menu) {
+          this.discover(cx);
+          this.readOff(cx); // the other tab (PRs / Issues) may have ticked or unticked a repo meanwhile
+        }
         cx.notify();
       })
       .child(this.mark(t, r))
       .child(div().min_w(0).truncate().font_semibold().text_color(t.foreground).child(r ? r.name : this.allLabel()))
       .child(div().flex_none().text_color(t.muted).child("⌄"));
-    const count = (rs) => {
-      const items = rs.flatMap((x) => (this.data.get(x.path)?.prs ?? []).map((pr) => ({ repo: x, pr })));
-      return items.length ? buildBoard(items, this.me) : null;
-    };
     const item = (i, label, rr, b) => h_flex().id(`pr-repo-${i}`).h(26).px(8).gap(8).rounded(6).items_center().cursor_pointer()
       .when(i === this.at, (el) => el.bg(t.selected)).hover((s) => s.bg(t.hover))
       .on_click((_e, cx) => this.pick(i, cx))
@@ -314,7 +328,7 @@ export class PrsTab {
         .child(this.off.has(rr.path) ? "" : "✓")))
       .child(this.mark(t, rr, 14))
       .child(div().flex_1().min_w(0).truncate().text_color(i === this.at ? t.foreground : t.muted).child(label))
-      .when(Boolean(b?.belt.you), (el) => el.child(div().flex_none().text_size(11).text_color(YOU).child(`◆${b.belt.you}`)))
+      .when(Boolean(b?.you), (el) => el.child(div().flex_none().text_size(11).text_color(YOU).child(`◆${b.you}`)))
       .child(div().flex_none().text_size(11).text_color(t.dim).child(b?.open ? String(b.open) : ""))
       .when(Boolean(rr?.open), (el) => el.child(div().id(`pr-repo-x-${i}`).flex_none().px(4).rounded(3).text_color(t.dim)
         .hover((s) => s.text_color(t.foreground).bg(t.hover))
@@ -324,7 +338,7 @@ export class PrsTab {
           this.remove(rr, cx);
         })
         .child("×")));
-    const rows = [item(ALL, this.allLabel(), null, count(this.ticked())), div().h(1).my(3).mx(6).bg(t.border)];
+    const rows = [item(ALL, this.allLabel(), null, this.menuCount(this.ticked())), div().h(1).my(3).mx(6).bg(t.border)];
     let last = null;
     this.repos.forEach((x, i) => {
       const group = x.open ? "open" : x.project.key;
@@ -332,7 +346,7 @@ export class PrsTab {
         rows.push(div().px(8).pt(4).pb(1).text_size(11).text_color(t.dim).child(x.open ? "Recent repos" : x.project.name));
       }
       last = group;
-      rows.push(item(i, x.name, x, count([x])));
+      rows.push(item(i, x.name, x, this.menuCount([x])));
     });
     const menu = v_flex().id("pr-menu").w(230).max_h(360).overflow_y_scrollbar().p(4)
       .bg(t.popover ?? t.background).border_1().border_color(t.border).rounded(8).shadow_md().text_size(12.5)
@@ -343,6 +357,14 @@ export class PrsTab {
       })
       .children(rows);
     return Popup.new("pr-popup", trigger).anchor("top_left").when(this.menu, (el) => el.content(menu));
+  }
+
+  // a menu row's counts: what needs you (◆) and how many are open
+  menuCount(rs) {
+    const items = rs.flatMap((x) => (this.data.get(x.path)?.prs ?? []).map((pr) => ({ repo: x, pr })));
+    if (!items.length) return null;
+    const b = buildBoard(items, this.me);
+    return { you: b.belt.you, open: b.open };
   }
 
   // ↻ beside the repo picker: poll gh now; a spinner while any poll runs
@@ -393,6 +415,7 @@ export class PrsTab {
       .child(h_flex().h(17).gap(6).items_center().text_size(12).min_w(0)
         .child(svg(`${OCTICONS}${r.icon}.svg`).id(`${id}-icon`).size(14).flex_none().text_color(g.tone === "dim" ? t.muted : color))
         .when(this.at === ALL, (el) => el.child(div().flex_none().text_color(t.muted).child(r.repo.name)))
+        .when(Boolean(r.fresh), (el) => el.child(div().size(6).flex_none().rounded_full().bg(NEON.blocked))) // new to you (Issues)
         .child(div().flex_none().font_semibold().text_color(t.foreground).child(`#${r.number}`))
         .child(div().flex_1().min_w(0).truncate().text_right().text_size(11.5).text_color(g.tone === "dim" ? t.muted : color).child(this.copied === id ? "link copied" : r.line)))
       .child(div().h(17).line_height("17px").min_w(0).truncate().text_size(12).text_color(t.foreground).child(r.title));

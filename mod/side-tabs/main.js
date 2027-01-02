@@ -1,5 +1,6 @@
-// The tab strip of the left sidebar: «Обзор ◆N · Spaces · Git». Herdr's stack (side-stack)
-// shows one child; a click selects another. ◆N = agents waiting for the person (status blocked).
+// The tab strip of the left sidebar: «Обзор ◆N · Git · PRs · Issues N». Herdr's stack (side-stack)
+// shows one child; a click selects another. ◆N = agents waiting for the person (status blocked); the red N on
+// Issues = open issues that concern you and are new to you (pollIssues: it runs here, so it counts before that tab opens).
 // It also keeps the signals outside the sidebar (one copy of this mod is shown): the Dock badge,
 // the ⌘] / ⌘[ order (waiting first) and a macOS notification when an agent starts waiting or
 // finishes while the Herdr window is not active. And it is the one that asks `gh` for the gates, once a
@@ -7,7 +8,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { agents, checking, terminals, home, layout, nextCommand, panes, readTextFile, run, setAgentOrder, setBadge, setShared, shared, spaces, exec, theme, window } from "herdr";
+import { agents, checking, terminals, home, layout, nextCommand, panes, readTextFile, run, setAgentOrder, setBadge, setShared, shared, spaces, exec, theme, window, writeTextFile } from "herdr";
 import { SIDE_TABS, STACK_ID, findNode } from "./lib/layout.js";
 import { CONFIG_PATH, LOCAL_CONFIG_PATH, loadConfig } from "./lib/config.js";
 import { buildOverview, coreStatuses, finished } from "./lib/agents.js";
@@ -18,13 +19,18 @@ import { parsePorcelain, sanitize } from "./lib/worktrees.js";
 import { spaceProjects } from "./lib/double.js";
 import { NEON, NEON_MOTION, ease, loudest, stateCounts, stateLine, tabSpan } from "./lib/deck.js";
 import { alive, startFlicker } from "./lib/neon-view.js";
+import { SEEN_FILE, keyOf, markRead, unreadArgs, unreadOf } from "./lib/issue-board.js";
+import { OFF_FILE, menuRepos, parseStore } from "./lib/known-repos.js";
+import { storeIo } from "./lib/known-repos-io.js";
+import { configRepos } from "./lib/open-repos.js";
+import { githubRepo } from "./lib/avatars.js";
 
 const NARROW_PX = 160;
 const SIGNAL_MS = 2000;
 const SEEN_KEY = "signals.seen";
 const WORKTREES_MS = 10 * 60000;
 const ACCENT = "#96b2d7"; // the theme accent: the underline of a tab that is not «Обзор»
-const WEIGHTS = [1.6, 1, 1]; // «Обзор» carries its counts, so it is wider
+const WEIGHTS = [1.6, 1, 1, 1]; // «Обзор» carries its counts, so it is wider
 const RAIL_H = 38;
 
 export default class SideTabs extends View {
@@ -35,6 +41,7 @@ export default class SideTabs extends View {
     this.order = "";
     this.ul = null; // the underline as drawn: { left, width }, slid toward the shown tab
     this.still = false; // macOS «Reduce motion»
+    this.issues = { open: 0, unread: [] }; // pollIssues
     if (checking()) return;
     cx.spawn(async () => {
       try {
@@ -50,11 +57,13 @@ export default class SideTabs extends View {
       } catch {}
       this.pollGates(cx);
       this.pollWorktrees(cx);
+      this.pollIssues(cx);
     });
     startFlicker(cx, { active: () => agents().some((a) => a.status === "working"), still: () => this.still });
     cx.timer.every(WORKTREES_MS, (cx) => this.pollWorktrees(cx));
     cx.timer.every(SIGNAL_MS, (cx) => this.signal(cx));
     cx.timer.every(GH_EVERY_MS, (cx) => this.pollGates(cx));
+    cx.timer.every(GH_EVERY_MS, (cx) => this.pollIssues(cx));
     // ⌘⇧G (keys.json "side-tabs.git-tab"): the Git graph in a tab of its own.
     cx.spawn(async () => {
       for (;;) {
@@ -105,6 +114,67 @@ export default class SideTabs extends View {
     });
   }
 
+  // The red count on «Issues»: open issues that concern you (gh involves:@me) in the repos ticked for All in the
+  // PRs / Issues menu, new to you (lib/issue-board.js unreadOf). What you have seen is kept in SEEN_FILE; leaving the
+  // Issues tab marks what it showed as read (signal).
+  pollIssues(cx) {
+    if (!this.cfg || this.issuing) return;
+    this.issuing = true;
+    cx.spawn(async (cx) => {
+      try {
+        if (this.seenIssues === undefined) {
+          this.seenText = await readTextFile(`${home()}/${SEEN_FILE}`).catch(() => null);
+          try {
+            this.seenIssues = JSON.parse(this.seenText ?? "null");
+          } catch {
+            this.seenIssues = null;
+          }
+        }
+        let off = [];
+        try {
+          off = JSON.parse((await readTextFile(`${home()}/${OFF_FILE}`).catch(() => null)) ?? "[]");
+        } catch {}
+        const store = parseStore(await storeIo().read().catch(() => null));
+        const repos = menuRepos(configRepos(this.cfg), store).filter((r) => !off.includes(r.path));
+        this.slugs ??= new Map(); // repo folder → its GitHub slug (origin), or null
+        for (const r of repos) {
+          if (this.slugs.has(r.path)) continue;
+          const url = await exec("git", ["remote", "get-url", "origin"], { cwd: r.path, timeout: 5000 }).catch(() => null);
+          this.slugs.set(r.path, url?.code === 0 ? githubRepo(url.stdout) : null);
+        }
+        const slugs = [...new Set(repos.map((r) => this.slugs.get(r.path)).filter(Boolean))];
+        if (!slugs.length) return;
+        let out = null;
+        for (const bin of ["gh", "/opt/homebrew/bin/gh", "/usr/local/bin/gh"]) {
+          try {
+            const r = await exec(bin, unreadArgs(slugs), { timeout: 20000 });
+            if (r.code === 0) out = r.stdout;
+            break;
+          } catch {}
+        }
+        if (out === null) return; // gh failed: keep the last count
+        const found = JSON.parse(out).map((i) => keyOf(i.repository.nameWithOwner, i.number));
+        const { unread, seen } = unreadOf(this.seenIssues, found, slugs);
+        this.saveSeen(seen);
+        this.issues = { open: found.length, unread };
+        setShared("rail.issues.unread", { keys: unread });
+      } catch {
+      } finally {
+        this.issuing = false;
+      }
+      cx.notify();
+    });
+  }
+
+  saveSeen(seen) {
+    this.seenIssues = seen;
+    const text = JSON.stringify(seen);
+    if (text === this.seenText) return;
+    const path = `${home()}/${SEEN_FILE}`;
+    writeTextFile(path, text, this.seenText).then(() => { this.seenText = text; })
+      .catch(async () => { this.seenText = await readTextFile(path).catch(() => null); }); // changed on disk: the next save wins
+  }
+
   pollGates(cx) {
     if (!this.cfg || this.polling) return;
     this.polling = true;
@@ -137,6 +207,18 @@ export default class SideTabs extends View {
 
   signal(cx) {
     if (!this.cfg) return;
+    // left the Issues tab: what it showed as new is read now (only those: other repos' new ones stay new)
+    const tab = findNode(layout(), STACK_ID)?.active;
+    const shown = new Set(shared("rail.issueboard")?.keys ?? []);
+    const read = this.issues.unread.filter((k) => shown.has(k));
+    if (this.lastTab === "issues" && tab !== "issues" && read.length && this.seenIssues !== undefined) {
+      this.saveSeen(markRead(this.seenIssues, read));
+      const unread = this.issues.unread.filter((k) => !shown.has(k));
+      this.issues = { ...this.issues, unread };
+      setShared("rail.issues.unread", { keys: unread });
+      cx.notify();
+    }
+    this.lastTab = tab;
     // Every space's projects (lib/double.js) for Spaces (sheet-side-plus) and «Обзор»; shared only on change.
     const all = spaceProjects({ spaces: spaces(), panes: panes() }, this.cfg);
     const aj = JSON.stringify(all);
@@ -192,13 +274,14 @@ export default class SideTabs extends View {
         .children(SIDE_TABS.map((tab) => {
           const on = tab.child === active;
           const wait = tab.child === "overview" && waiting > 0;
+          const fresh = tab.child === "issues" ? this.issues.unread.length : 0;
           return h_flex().id(`side-tab-${tab.child}`).relative().w(16).h(22).flex_none().items_center().justify_center()
             .rounded(4).cursor_pointer().when(on, (el) => el.bg(t.selected))
             .hover((s) => s.bg(t.hover))
-            .tooltip(wait ? `${tab.label}: ${waiting} waiting for you` : tab.label)
+            .tooltip(wait ? `${tab.label}: ${waiting} waiting for you` : fresh ? `${tab.label}: ${fresh} new` : tab.label)
             .on_click(() => run("layout.select", { stack: STACK_ID, child: tab.child }))
             .child(svg(tab.icon).size(13).text_color(wait ? t.blocked : on ? t.foreground : t.dim))
-            .when(wait, (el) => el.child(div().absolute().top(0).right(0).size(5).rounded(3).bg(t.blocked)));
+            .when(wait || fresh > 0, (el) => el.child(div().absolute().top(0).right(0).size(5).rounded(3).bg(wait ? t.blocked : NEON.blocked)));
         }));
     }
 
@@ -233,13 +316,14 @@ export default class SideTabs extends View {
       git: [],
       gates: [open ? div().text_size(11).text_color(t.dim).child(String(open)) : null,
         red ? div().text_size(11).text_color(NEON.blocked).child("✗") : null].filter(Boolean),
+      issues: this.issues.unread.length ? [this.unreadBadge(this.issues.unread.length)] : [],
     };
     const tabs = SIDE_TABS.map((tab, i) => {
       const on = i === at;
       return h_flex().id(`side-tab-${tab.child}`).h(34).rounded(7).gap(5)
         .items_center().justify_center().cursor_pointer()
         .hover((s) => s.bg(t.hover))
-        .tooltip(tab.label)
+        .tooltip(tab.child === "issues" && this.issues.unread.length ? `${tab.label}: ${this.issues.unread.length} new to you` : tab.label)
         .on_click(() => run("layout.select", { stack: STACK_ID, child: tab.child }))
         .child(svg(tab.icon).size(15).flex_none().text_color(on ? t.foreground : t.dim))
         .children(extras[tab.child] ?? []);
@@ -260,6 +344,12 @@ export default class SideTabs extends View {
         .when(SIDE_TABS[at].child === "overview", (el) => el.child(this.plus(t))));
   }
 
+  // the red count of new issues beside the Issues icon: a small pill, as an app's unread badge
+  unreadBadge(n) {
+    return div().flex_none().h(15).min_w(15).px(4).rounded(8).bg(NEON.blocked).flex().items_center().justify_center()
+      .text_size(10).font_semibold().text_color("#ffffff").child(n > 99 ? "99+" : String(n));
+  }
+
   // «+» beside «Overview»: a new space with a terminal in the home folder (~); it shows up as a lane.
   plus(t) {
     return h_flex().id("new-terminal").size(22).flex_none().rounded(6).items_center().justify_center().cursor_pointer()
@@ -278,6 +368,12 @@ export default class SideTabs extends View {
     if (id === "git") {
       const b = spaces().find((s) => s.active)?.branch;
       return b ? `⎇ ${b}` : "";
+    }
+    if (id === "issues") {
+      const { open, unread } = this.issues;
+      const board = shared("rail.issueboard"); // the Issues tab's own line and keys, once it has loaded
+      const fresh = board ? unread.filter((k) => board.keys?.includes(k)).length : unread.length; // new in what the tab shows
+      return [board?.note ?? (open ? `${open} open` : ""), fresh ? `${fresh} new` : null].filter(Boolean).join(" · ");
     }
     // the PRs tab's own line (its repo picker, lib/pr-board.js summary), once it has loaded
     const board = shared("rail.prboard");
