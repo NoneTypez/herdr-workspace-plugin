@@ -51,22 +51,22 @@ export class PrsTab {
     this.allKey = allKey; // localStorage: "1" when All is chosen (the Issues tab keeps its own)
     this.mine = localStorage.getItem(allKey) !== "1"; // Mine by default: PRs of others are noise
     this.gen = 0; // + 1 on each Mine / All switch
-    this.only = null; // { title, keys, fresh? }: the list shows only these groups (a belt column or a group's header)
+    this.only = null; // { id, title, keys, fresh? }: the list shows only these groups (a belt column or a group's header)
   }
 
   // A click on a belt column or a group's header: only that; the same click again: everything.
   pickOnly(only, cx) {
-    this.only = this.only?.title === only.title ? null : only;
+    this.only = this.only?.id === only.id ? null : only; // id: the column's label or the group's key, not its title
     cx.notify();
   }
 
   // a group's header (or the Stacks block's); a click shows only it
   groupHead(t, g, color = g.tone === "dim" ? t.dim : this.toneColor(t, g.tone)) {
-    const on = this.only?.title === g.title;
+    const on = this.only?.id === `group:${g.key}`;
     return h_flex().id(`group-${g.key}`).flex_none().h(16).px(4).rounded(4).justify_between().text_size(11.5).cursor_pointer()
       .text_color(color).hover((s) => s.bg(t.hover))
       .tooltip(on ? "Show every group" : `Show only ${g.title}`)
-      .on_click((_e, cx) => this.pickOnly({ title: g.title, keys: [g.key] }, cx))
+      .on_click((_e, cx) => this.pickOnly({ id: `group:${g.key}`, title: g.title, keys: [g.key] }, cx))
       .child(g.title).child(String(g.rows.length));
   }
 
@@ -85,12 +85,12 @@ export class PrsTab {
 
   // one belt column: its bar, label and count; a click shows only its groups (dims the others while on)
   beltSeg(t, label, n, color, keys, fresh = false) {
-    const on = this.only?.title === label;
+    const on = this.only?.id === label;
     const off = this.only && !on;
     return v_flex().id(`belt-${label}`).flex_1().gap(4).px(2).py(2).rounded(5).cursor_pointer()
       .when(on, (el) => el.bg("#ffffff0d")).hover((s) => s.bg(t.hover))
       .tooltip(on ? "Show every group" : `Show only ${label}`)
-      .on_click((_e, cx) => this.pickOnly({ title: label, keys, fresh }, cx))
+      .on_click((_e, cx) => this.pickOnly({ id: label, title: label, keys, fresh }, cx))
       .child(div().h(4).rounded(2).bg(n ? (off ? `${color}40` : color) : "#ffffff14"))
       .child(h_flex().gap(4).text_size(11).child(div().text_color(on ? t.foreground : n && !off ? t.muted : t.dim).child(label))
         .child(div().text_color(n && !off ? t.foreground : t.dim).child(String(n))));

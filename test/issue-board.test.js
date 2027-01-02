@@ -45,6 +45,8 @@ test("buildIssueBoard: groups by board status in the owner's order, the board's 
     [["inprogress", [6]], ["todo", [3, 2]], ["backlog", [7]], ["none", [4]], ["readyfortest", [5]], ["done", [1]]]);
   assert.deepEqual(b.groups.map((g) => g.title).slice(0, 4), ["In Progress", "To Do", "Backlog", "No status"]); // one spelling
   assert.equal(statusKey("Todo"), statusKey("To do")); // GitHub's own template says "Todo"
+  assert.notEqual(statusKey("В работе"), statusKey("Готово")); // any alphabet keeps its own group
+  assert.equal(statusKey("🚀"), "none");
   assert.equal(b.groups[1].tone, "#3fb950");
   assert.equal(b.groups[0].tone, "#9198a1"); // no colour known: grey
   assert.equal(b.groups[3].rows[0].fresh, true);
