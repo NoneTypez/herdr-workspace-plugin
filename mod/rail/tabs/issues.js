@@ -22,8 +22,9 @@ export class IssuesTab extends PrsTab {
   }
 
   load(cx) {
-    if (this.loading) return;
+    if (this.loading) return void (this.again = true); // asked while loading (a tick, a pick): load once more after
     this.loading = true;
+    this.again = false;
     const mine = this.mine;
     const gen = this.gen;
     const want = this.at === ALL ? this.ticked() : [this.repo()].filter(Boolean);
@@ -56,7 +57,7 @@ export class IssuesTab extends PrsTab {
         setShared("rail.issueboard", { ts: this.loadedAt, note: summary(board), keys: board.groups.flatMap((g) => g.rows.map((r) => r.key)) });
       } finally {
         this.loading = false;
-        if (gen !== this.gen) this.load(cx); // switched while loading: these lists were for the other filter
+        if (gen !== this.gen || this.again) this.load(cx); // switched while loading, or asked meanwhile: its repo list is old
       }
       cx.notify();
     });
